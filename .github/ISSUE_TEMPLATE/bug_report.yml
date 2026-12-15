@@ -1,0 +1,78 @@
+name: 问题反馈
+description: 有东西不工作了，或者行为不对劲
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。下面填得越具体，定位越快。
+        如果涉及"弹出的是错误的面板"，`呼出记录.log` 那一段几乎是决定性的 —— 它在 exe 同目录，每次呼出都会记一行。
+
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么
+      description: 一两句话描述现象，比如"在文件夹窗口按热键，弹出来的是桌面面板"。
+      placeholder: 我在……的时候，它……，但我期望……
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开 xxx
+        2. 鼠标放到 xxx
+        3. 按 Ctrl+Alt+Space
+        4. 看到 xxx
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 一步的版本
+      description: Release 页面上的版本号，或 exe 文件的时间
+      placeholder: v1.2.0
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Windows 版本与缩放
+      description: 缩放比例有时会影响圆盘尺寸和点击位置
+      placeholder: Windows 11 23H2 / 150% 缩放
+    validations:
+      required: true
+
+  - type: dropdown
+    id: how
+    attributes:
+      label: 怎么呼出的
+      options:
+        - 键盘热键
+        - 鼠标手势（按住右键拖动）
+        - 鼠标手势（按住中键拖动）
+        - 还没呼出来就出问题了
+    validations:
+      required: true
+
+  - type: textarea
+    id: log
+    attributes:
+      label: 呼出记录.log 的最后几行
+      description: 和 exe 同目录。可以用记事本打开，把最后 5–10 行贴进来。
+      render: text
+      placeholder: 2026-12-15 10:21:22 前台=chrome ... 命中=浏览器
+    validations:
+      required: false
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 截图或其它补充
+      description: 直接把图拖进这个框就行
+    validations:
+      required: false

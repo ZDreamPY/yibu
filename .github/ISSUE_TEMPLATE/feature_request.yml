@@ -1,0 +1,37 @@
+name: 功能建议
+description: 想要一个新能力，或者觉得某处可以做得更好
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提之前可以先看一眼下面这几条，这个项目的取舍比较明确：
+
+        - **单文件、零依赖** 是有意为之，不会为了一个功能引入新库或工程文件
+        - **每圈 8 格、共 16 格** 是固定设计，不做变尺寸圆盘
+        - **只支持 Windows**（.NET Framework 4.x，Win10/11 自带）
+
+  - type: textarea
+    id: need
+    attributes:
+      label: 你想解决什么问题
+      description: 先说场景和痛点，比直接说"加个 xxx 按钮"更有用
+      placeholder: 我每天要……，现在得……，希望能……
+    validations:
+      required: true
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: 你设想的做法
+      description: 有具体想法就写，没有也行
+    validations:
+      required: false
+
+  - type: textarea
+    id: alt
+    attributes:
+      label: 你现在怎么绕过去的
+      description: 比如用别的软件、或者在设置里凑合配置
+    validations:
+      required: false
