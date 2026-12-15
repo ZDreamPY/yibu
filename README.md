@@ -4,6 +4,10 @@
 
 *A tiny radial launcher for Windows. Press a hotkey — a two-ring wheel appears at your cursor. Pick a slot, and the app / hotkey / URL runs immediately.*
 
+[![Release](https://img.shields.io/github/v/release/ZDreamPY/yibu?label=release)](https://github.com/ZDreamPY/yibu/releases/latest)
+[![License](https://img.shields.io/github/license/ZDreamPY/yibu)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey)](#已知限制)
+
 <p align="center">
   <img src="assets/screenshot-wheel.png" width="520" alt="一步 圆盘">
 </p>
@@ -31,14 +35,25 @@
 
 ## 快速开始
 
-1. 下载 `一步.exe`（想自己编译看[这里](#自己编译)），双击运行。
-2. 右下角托盘出现图标，程序就在后台待命了。
+**下载**（[最新版本](https://github.com/ZDreamPY/yibu/releases/latest)）：
+
+| 文件 | 说明 |
+| --- | --- |
+| `yibu-1.2.0.exe` | 单文件绿色版，双击即用。放到一个固定文件夹里，卸载就是删掉它 |
+| `yibu-v1.2.0-win64.zip` | 便携包：exe + 快速上手说明 + 已提取好的系统图标 |
+
+1. 下载上面的 exe，放进一个固定的文件夹（比如 `D:\一步`），双击运行。
+2. 右下角托盘出现双环图标，程序就在后台待命了。
 3. 按 `Ctrl + Alt + Space`（默认热键），圆盘在你鼠标旁边弹出来。
 4. 点图标即可执行。`Esc`、点圆盘正中心、或点屏幕上任何别的地方都能收起。
 
+> **开箱是基础版**：首次运行会自动生成一份中性配置——记事本、计算器、下载文件夹、任务管理器、回收站。这些只是占位，换成你自己的就行（单击托盘图标打开设置）。
+>
 > Windows 可能提示"未知发布者"，这是没有数字签名的自编译程序都会遇到的情况，点「更多信息 → 仍要运行」。
 >
 > 单击右下角托盘图标即可打开设置窗（不用右键找菜单）。
+
+**不写注册表、不装运行库、不联网。** 唯一会碰系统的地方是"开机自启"——勾了才写一条当前用户的启动项。
 
 ## 怎么用
 
