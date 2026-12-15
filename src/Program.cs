@@ -20,8 +20,8 @@ using System.Web.Script.Serialization;
 [assembly: System.Reflection.AssemblyProduct("一步")]
 [assembly: System.Reflection.AssemblyDescription("一步 · 轻量圆形快捷面板")]
 [assembly: System.Reflection.AssemblyCompany("一步")]
-[assembly: System.Reflection.AssemblyVersion("1.2.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.2.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.2.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.2.0")]
 
 namespace QuickPanel
 {
@@ -1739,6 +1739,10 @@ namespace QuickPanel
         public int GestureButton = 0;
         public bool GestureDone = false;
 
+        // 这一次是不是"鼠标手势呼出"的。用记号：手势松手那一下会让下面的窗口弹出右键菜单，
+        // 把马上要发的快捷键吃掉（浏览器里就是"没关标签，只弹了菜单"），需要特殊处理一下。
+        public bool FromGesture = false;
+
         // 鼠标呼出时用：这种圆盘不抢焦点（不激活）。
         // 原窗口一直是前台，所以松手执行动作时不用来回切窗口，也就不会卡一下。
         bool noActivate;
@@ -2526,6 +2530,22 @@ namespace QuickPanel
             });
         }
 
+        // 发一组快捷键。手势呼出的情况要绕一个弯：
+        // 松手时下层窗口会立刻弹出右键菜单，菜单是模态的，会把接下来的快捷键全部吃掉
+        // （表现就是"选了关闭当前页，结果只弹出了右键菜单，标签没关"）。
+        // 所以在手势模式下，先等菜单弹出来（80ms），补一个 Esc 把它关掉，再把真正的键发下去。
+        // 前提是手势松手的那个"松开"事件必须原样放行——绝不能像 1.2.1 那样吞掉它，
+        // 那会让 Windows 认为右键永远按着，整台电脑的鼠标都会点不动。
+        void SendKeysSmart(string seq)
+        {
+            if (!FromGesture) { try { Hotkey.Send(seq); } catch { } return; }
+            Delay(80, delegate
+            {
+                try { Hotkey.Send("Esc"); } catch { }
+                Delay(60, delegate { try { Hotkey.Send(seq); } catch { } });
+            });
+        }
+
         void RunItem(Item it)
         {
             HidePanel();
@@ -2549,7 +2569,7 @@ namespace QuickPanel
 
                 if (it.Type == "keys")
                 {
-                    AfterFocus(win, delegate { try { Hotkey.Send(it.Target); } catch { } });
+                    AfterFocus(win, delegate { SendKeysSmart(it.Target); });
                     return;
                 }
 
@@ -2560,9 +2580,9 @@ namespace QuickPanel
                         try
                         {
                             if (it.Target.Length > 0) Clipboard.SetText(it.Target);
-                            Hotkey.Send("Ctrl+V");
                         }
                         catch { }
+                        SendKeysSmart("Ctrl+V");
                     });
                     return;
                 }
@@ -5284,6 +5304,7 @@ namespace QuickPanel
                 if (byGesture)
                 {
                     panel.GestureButton = MouseGesture.Mode;
+                    panel.FromGesture = true;
                     gestPanel = panel;
                     panel.ShowAt(at);
                 }
@@ -5476,6 +5497,58 @@ namespace QuickPanel
 
         public static bool Installed { get { return hook != IntPtr.Zero; } }
 
+        // ===================== 按键状态守护（救命用的保险丝） =====================
+        // 万一哪天又把"鼠标松开"这个事件弄丢了，Windows 会认为那个键一直按着不放，
+        // 最直观的后果就是：左键点任何东西都不再生效，整台电脑的鼠标像坏了一样。
+        // 这里每半秒看一眼，只要"我们并没有在等用户松手"、系统却说右键/中键还按着，
+        // 而且连着卡了 1.2 秒，就补发一次"松开"把状态掰回来。
+        // 只补松开、绝不补按下：补按下会制造出新的按下状态，那才是真正会把鼠标搞死的写法。
+        static System.Threading.Timer guard;
+        static int stuckSince = 0;
+
+        static void StartGuard()
+        {
+            if (guard != null) return;
+            try { guard = new System.Threading.Timer(GuardTick, null, 600, 500); }
+            catch { guard = null; }
+        }
+
+        static void GuardTick(object state)
+        {
+            try
+            {
+                int mode = Mode;
+                if (hook == IntPtr.Zero || mode == None) { stuckSince = 0; return; }
+
+                bool stuck = false;
+                if (mode != Middle && Native.RightButtonDown() && !(mode == Right && Armed)) stuck = true;
+                if (mode != Right && Native.MiddleButtonDown() && !(mode == Middle && Armed)) stuck = true;
+
+                if (!stuck) { stuckSince = 0; return; }
+
+                int now = Environment.TickCount;
+                if (stuckSince == 0) { stuckSince = now; return; }
+                if (unchecked(now - stuckSince) < 1200) return;
+
+                stuckSince = 0;
+                if (mode != Middle) { try { Native.mouse_event(Native.MOUSEEVENTF_RIGHTUP, 0, 0, 0, UIntPtr.Zero); } catch { } }
+                if (mode != Right) { try { Native.mouse_event(Native.MOUSEEVENTF_MIDDLEUP, 0, 0, 0, UIntPtr.Zero); } catch { } }
+                GuardLog("守护：鼠标按键状态卡在按下，已自动补发一次松开（左键应该恢复正常了）");
+            }
+            catch { }
+        }
+
+        static void GuardLog(string s)
+        {
+            try
+            {
+                string f = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "呼出记录.log");
+                if (File.Exists(f) && new FileInfo(f).Length > 65536) File.Delete(f);
+                File.AppendAllText(f, DateTime.Now.ToString("MM-dd HH:mm:ss") + "  " + s + "\r\n", Encoding.UTF8);
+            }
+            catch { }
+        }
+
         public static string NameOf(int m)
         {
             if (m == Right) return "按住右键拖动";
@@ -5489,6 +5562,7 @@ namespace QuickPanel
             Mode = mode;
             Armed = false;
             Posted = false;
+            StartGuard();
             if (mode == None) { Uninstall(); return; }
             if (hook != IntPtr.Zero) return;
             try
@@ -5587,12 +5661,13 @@ namespace QuickPanel
                                     try { Native.PostMessage(DownWindow, Native.WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero); } catch { }
                                     Native.PostMessage(Sink, LauncherApp.WM_GEST_UP, IntPtr.Zero, IntPtr.Zero);
 
-                                    // 这一次松手不再往下传。
-                                    // 原因：下层的浏览器 / 资源管理器收到真实的"右键松开"后会立刻弹出右键菜单，
-                                    // 把我们紧接着要发的快捷键（比如 Ctrl+W）整个吃掉，看起来就是"没关标签页，只弹了右键菜单"。
-                                    // 只吞"已经走完手势的那一次 up"：不按到阈值的手势（Posted=false）照常放行，
-                                    // 平时的右键菜单完全不受影响；down 和 move 更是一个都不拦，也绝不注入点击。
-                                    return new IntPtr(1);
+                                    // 【重要】这一次 up 必须原样放行，不能吞。
+                                    // 代价：下面的窗口会照常收到右键松开、弹出右键菜单，把随后要发的快捷键吃掉；
+                                    // 这个"右键菜单"改用 SendFiles 之后的 Runner 里补一个 Esc 来关（见 RunItem）。
+                                    // 收益：系统的按键状态不会卡住。
+                                    // 1.2.1 试过在这里 return new IntPtr(1) 吞掉 up，结果 GetAsyncKeyState(VK_RBUTTON)
+                                    // 永远停在"按下"，Windows 认为右键一直按着，左键点任何东西都不再生效——
+                                    // 用户看到的就是"整台电脑的鼠标废了"。这条路永远不要再走。
                                 }
                             }
                         }
