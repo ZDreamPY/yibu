@@ -383,7 +383,8 @@ namespace QuickPanel
             desk.Items.Add(It("🧾", "记事本", "app", "notepad.exe", ""));
             desk.Items.Add(It("🧮", "计算器", "app", "calc.exe", ""));
             desk.Items.Add(It("📁", "下载文件夹", "app", "explorer.exe", "shell:Downloads"));
-            desk.Items.Add(It("🎬", "创作者中心", "url", "https://creator.douyin.com", ""));
+            desk.Items.Add(It("🖥️", "任务管理器", "keys", "Ctrl+Shift+Esc", ""));
+            desk.Items.Add(It("♻️", "回收站", "cmd", "explorer.exe shell:RecycleBinFolder", ""));
             desk.Items.Add(It("🧰", "程序目录", "app", "explorer.exe", AppDomain.CurrentDomain.BaseDirectory));
             c.Profiles.Add(desk);
 
@@ -394,12 +395,12 @@ namespace QuickPanel
             web.Process.Add("firefox");
             web.Process.Add("360se");
             web.Process.Add("QQBrowser");
-            web.Items.Add(It("🎬", "创作者中心", "url", "https://creator.douyin.com", ""));
-            web.Items.Add(It("📊", "数据看板", "url", "https://creator.douyin.com/creator-micro/data-center/content", ""));
             web.Items.Add(It("➕", "新标签", "keys", "Ctrl+T", ""));
             web.Items.Add(It("📋", "复制网址", "keys", "Ctrl+L | Ctrl+C", ""));
             web.Items.Add(It("❌", "关标签", "keys", "Ctrl+W", ""));
             web.Items.Add(It("🔄", "刷新", "keys", "Ctrl+R", ""));
+            web.Items.Add(It("🕶️", "无痕窗口", "keys", "Ctrl+Shift+N", ""));
+            web.Items.Add(It("🔧", "开发者工具", "keys", "F12", ""));
             c.Profiles.Add(web);
 
             Profile sheet = new Profile();
@@ -420,6 +421,8 @@ namespace QuickPanel
             any.Items.Add(It("🧾", "记事本", "app", "notepad.exe", ""));
             any.Items.Add(It("🧮", "计算器", "app", "calc.exe", ""));
             any.Items.Add(It("📁", "下载文件夹", "app", "explorer.exe", "shell:Downloads"));
+            any.Items.Add(It("🖥️", "任务管理器", "keys", "Ctrl+Shift+Esc", ""));
+            any.Items.Add(It("♻️", "回收站", "cmd", "explorer.exe shell:RecycleBinFolder", ""));
             c.Profiles.Add(any);
 
             return c;
