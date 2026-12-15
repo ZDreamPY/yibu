@@ -20,8 +20,8 @@ using System.Web.Script.Serialization;
 [assembly: System.Reflection.AssemblyProduct("一步")]
 [assembly: System.Reflection.AssemblyDescription("一步 · 轻量圆形快捷面板")]
 [assembly: System.Reflection.AssemblyCompany("一步")]
-[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.2.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.1.0")]
 
 namespace QuickPanel
 {
@@ -5583,7 +5583,16 @@ namespace QuickPanel
                                 {
                                     Posted = false;
                                     LastSlot = -2;
+                                    // 先让它彻底放弃"被按住/捕获鼠标"的状态，再通知面板执行
+                                    try { Native.PostMessage(DownWindow, Native.WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero); } catch { }
                                     Native.PostMessage(Sink, LauncherApp.WM_GEST_UP, IntPtr.Zero, IntPtr.Zero);
+
+                                    // 这一次松手不再往下传。
+                                    // 原因：下层的浏览器 / 资源管理器收到真实的"右键松开"后会立刻弹出右键菜单，
+                                    // 把我们紧接着要发的快捷键（比如 Ctrl+W）整个吃掉，看起来就是"没关标签页，只弹了右键菜单"。
+                                    // 只吞"已经走完手势的那一次 up"：不按到阈值的手势（Posted=false）照常放行，
+                                    // 平时的右键菜单完全不受影响；down 和 move 更是一个都不拦，也绝不注入点击。
+                                    return new IntPtr(1);
                                 }
                             }
                         }
