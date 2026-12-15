@@ -20,8 +20,8 @@ using System.Web.Script.Serialization;
 [assembly: System.Reflection.AssemblyProduct("一步")]
 [assembly: System.Reflection.AssemblyDescription("一步 · 轻量圆形快捷面板")]
 [assembly: System.Reflection.AssemblyCompany("一步")]
-[assembly: System.Reflection.AssemblyVersion("1.2.2.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.2.2.0")]
+[assembly: System.Reflection.AssemblyVersion("1.2.3.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.3.0")]
 
 namespace QuickPanel
 {
@@ -907,6 +907,23 @@ namespace QuickPanel
 
         [DllImport("user32.dll")]
         public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+
+        // 把本进程的工作集还给系统（页会进 standby 队列，需要时再换回来）。
+        // 目的只有一个：托盘里常驻的小工具不该在任务管理器里挂着一个大数字。
+        [DllImport("psapi.dll")]
+        public static extern bool EmptyWorkingSet(IntPtr hProcess);
+
+        [DllImport("kernel32.dll")]
+        public static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll")]
+        public static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr min, IntPtr max);
+
+        public static void TrimMemory()
+        {
+            try { EmptyWorkingSet(GetCurrentProcess()); } catch { }
+            try { SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1)); } catch { }
+        }
 
         // 真的发一次右键/中键点击（给"只是点了一下、没有拖动"的情况补发）
         public static void ReplayClick(int mode)
@@ -2421,6 +2438,53 @@ namespace QuickPanel
             if (fade != null) fade.Stop();
             try { Hide(); } catch { }
             bgCache = null;   // 底图是静态共享的，这里只丢掉引用，不能 Dispose
+            TrimLater();
+        }
+
+        // ===================== 空闲回收 =====================
+        // 每呼出一次，圆盘都要重新画一遍底图、图标、渐变，这些大位图都会落在 LOH（大对象堆）上。
+        // .NET 的 GC 会回收它们，但从来不主动把已经空出来的内存还给系统，
+        // 于是私有提交会一直挂在几十 MB —— 任务管理器里看着就像个吃内存的大户。
+        // 这里在面板收起 4 秒后（确认用户不是在连续呼出）做一次压缩 + 归还：
+        // 大对象堆压缩一次、托管堆收两遍、再把工作集还给系统。
+        // 放在收起之后做，用户看不到，也不会影响下一帧的速度（底图是静态缓存的）。
+        static Timer trimTimer;
+
+        // 给设置窗那边用的：它关掉之后也要收一次
+        public static void TrimIdle() { TrimLater(); }
+
+
+        static void TrimLater()
+        {
+            if (trimTimer == null)
+            {
+                trimTimer = new Timer();
+                trimTimer.Interval = 4000;
+                trimTimer.Tick += delegate
+                {
+                    trimTimer.Stop();
+                    long before = 0;
+                    try { before = System.Diagnostics.Process.GetCurrentProcess().PrivateMemorySize64; } catch { }
+                    try
+                    {
+                        try { System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce; } catch { }
+                        GC.Collect(2, GCCollectionMode.Forced, true);
+                        GC.WaitForPendingFinalizers();
+                        GC.Collect(2, GCCollectionMode.Forced, true);
+                    }
+                    catch { }
+                    Native.TrimMemory();
+                    try
+                    {
+                        long after = System.Diagnostics.Process.GetCurrentProcess().PrivateMemorySize64;
+                        if (LauncherApp.Current != null)
+                            LauncherApp.Current.Log("空闲回收：私有提交 " + (before / 1048576) + "MB → " + (after / 1048576) + "MB");
+                    }
+                    catch { }
+                };
+            }
+            trimTimer.Stop();
+            trimTimer.Start();
         }
 
         // 面板是每次呼出新建、收起后 Dispose 的：这里把按钮字体、底图缓存、焦点计时器一起收掉
@@ -5184,6 +5248,9 @@ namespace QuickPanel
             {
                 settingsOpen = false;
                 settingsWin = null;
+                // 设置窗是内存大户：里面几十个列表项、每个都带一张图标位图、还有 ImageList。
+                // 关掉之后过一会儿把这些垃圾收干净，并把用不上的内存还给系统。
+                RadialPanel.TrimIdle();
             }
         }
 
@@ -5198,7 +5265,7 @@ namespace QuickPanel
         }
 
         // 呼出记录：出问题时看这个文件就知道当时认成了哪个程序、选了哪个面板、面板有没有真的显示出来
-        void Log(string s)
+        public void Log(string s)
         {
             try
             {
