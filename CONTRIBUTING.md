@@ -60,7 +60,7 @@ build\build.bat
 | `Native` | 所有 P/Invoke：热键、取窗口、类名、桌面判定、低级鼠标钩子 |
 | `ItemButton` | 单个格子的绘制（图标 + 名称） |
 | `RadialPanel` | 圆盘本体：布局、绘制、命中、淡入、引导线、扇形高亮、执行 |
-| `MouseGesture` | 鼠标手势的钩子（**只读不拦**） |
+| `MouseGesture` | 鼠标手势的钩子（接管触发键的 down/move/up） |
 | `LauncherApp` | 主流程：面板归属判断 `PickProfile`、呼出、托盘、设置窗入口 |
 | `SettingsForm` / `WheelEditorForm` / `ItemDialog` / `ProfileDialog` / `TemplateForm` | 设置界面与各个对话框 |
 
@@ -68,7 +68,18 @@ build\build.bat
 
 这些不是风格偏好，是踩过坑之后定下来的：
 
-1. **低级鼠标钩子里绝不吞事件、绝不注入点击。** 任何分支都要 `CallNextHookEx` 放行。早期版本在钩子里吃掉 `WM_RBUTTONDOWN` 再用 `mouse_event` 补发点击，导致过整机鼠标失灵——这个方向永远不要再走。
+1. **低级鼠标钩子里动事件，必须同时满足三条，缺一条就会把整机鼠标搞死。**
+
+   钩子现在会接管触发键的 down / move / up：按下就不发给下层窗口（这样拖动呼出圆盘时不会弹右键菜单），原地点一下时再用 `mouse_event` 把这一下点击完整补发回去（这样右键菜单照常弹）。
+
+   必须守住的三条：
+
+   - **down 和 up 要一起吞，不能只吞 up。** 早期版本只吞 up，结果 `GetAsyncKeyState(VK_RBUTTON)` 永远停在"按下"，Windows 认为右键一直按着，左键点任何东西都不再生效——整台机器的鼠标像坏了一样。
+   - **补发出去的事件必须被认出来并放行。** 判 `MSLLHOOKSTRUCT.flags & LLMHF_INJECTED`，命中就 `CallNextHookEx`。少了这条会自己触发自己、无限递归。
+   - **再加两道冗余保险**：补发期间置 `Injecting` 标记、同线程重入深度超过 2 层直接放行。前两道万一都失灵，这一道还能兜住。
+
+   另外 `GuardTick` 会每 500 ms 检查一次按键状态，发现"我们没在等松手、系统却说按键还按着"并持续 1.2 秒，就自动补发一次松开。改钩子时别把这层拆掉。
+
 2. **圆盘绘制不要用 `Region` 裁圆、不要用子控件做透明。** 现在是一整幅双缓冲表面画出来的。
 3. **底图 `bgShared` 是静态共享位图。** 只在尺寸变化时重建；`HidePanel` / `Dispose` 里只能把它置 `null`，**不能 Dispose**。
 4. **所有 Form 都要显式 `AutoScaleMode = None`**，尺寸自己用 `Dpi.Px()` 换算，否则 150% 缩放下会错位。

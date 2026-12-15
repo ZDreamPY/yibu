@@ -20,8 +20,8 @@ using System.Web.Script.Serialization;
 [assembly: System.Reflection.AssemblyProduct("一步")]
 [assembly: System.Reflection.AssemblyDescription("一步 · 轻量圆形快捷面板")]
 [assembly: System.Reflection.AssemblyCompany("一步")]
-[assembly: System.Reflection.AssemblyVersion("1.2.3.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.2.3.0")]
+[assembly: System.Reflection.AssemblyVersion("1.2.4.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.4.0")]
 
 namespace QuickPanel
 {
@@ -893,6 +893,9 @@ namespace QuickPanel
         }
 
         public const int WH_MOUSE_LL = 14;
+        // 这个事件是我们自己用 mouse_event 注入的（不是人手按出来的）。
+        // 钩子里必须先认出它、直接放行，否则会自己触发自己、无限递归，整机鼠标就卡死了。
+        public const uint LLMHF_INJECTED = 0x00000001;
         public const int WM_CANCELMODE = 0x001F;
         public const int WM_MOUSEMOVE = 0x0200;
         public const int WM_RBUTTONDOWN = 0x0204;
@@ -925,17 +928,21 @@ namespace QuickPanel
             try { SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1)); } catch { }
         }
 
-        // 真的发一次右键/中键点击（给"只是点了一下、没有拖动"的情况补发）
+        // 真的发一次右键/中键点击：用在"按住动了一下、但没到阈值"的情况，
+        // 这时按下已经被我们拦掉了，得把这一下完整地还回去，否则右键菜单永远不出来。
+        // 两下之间留一点点间隔：太快了有些程序会把它们并成一个半残的点击。
         public static void ReplayClick(int mode)
         {
             if (mode == 1)
             {
                 mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, UIntPtr.Zero);
+                System.Threading.Thread.Sleep(15);
                 mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, UIntPtr.Zero);
             }
             else if (mode == 2)
             {
                 mouse_event(MOUSEEVENTF_MIDDLEDOWN, 0, 0, 0, UIntPtr.Zero);
+                System.Threading.Thread.Sleep(15);
                 mouse_event(MOUSEEVENTF_MIDDLEUP, 0, 0, 0, UIntPtr.Zero);
             }
         }
@@ -2594,20 +2601,14 @@ namespace QuickPanel
             });
         }
 
-        // 发一组快捷键。手势呼出的情况要绕一个弯：
-        // 松手时下层窗口会立刻弹出右键菜单，菜单是模态的，会把接下来的快捷键全部吃掉
-        // （表现就是"选了关闭当前页，结果只弹出了右键菜单，标签没关"）。
-        // 所以在手势模式下，先等菜单弹出来（80ms），补一个 Esc 把它关掉，再把真正的键发下去。
-        // 前提是手势松手的那个"松开"事件必须原样放行——绝不能像 1.2.1 那样吞掉它，
-        // 那会让 Windows 认为右键永远按着，整台电脑的鼠标都会点不动。
+        // 发一组快捷键。
+        // 以前这里要绕一个弯：手势松手会让下层窗口弹出右键菜单，得先补一个 Esc 把菜单关掉，
+        // 再发键（还会让菜单闪一下）。v1.2.4 改成从"按下"就接管右键之后，下层窗口全程不知道
+        // 右键被动过，菜单根本不会出现，也就不需要 Esc 了——那一步反而会误伤：
+        // 在浏览器里会停止页面加载，在 Excel 里会取消正在编辑的单元格。
         void SendKeysSmart(string seq)
         {
-            if (!FromGesture) { try { Hotkey.Send(seq); } catch { } return; }
-            Delay(80, delegate
-            {
-                try { Hotkey.Send("Esc"); } catch { }
-                Delay(60, delegate { try { Hotkey.Send(seq); } catch { } });
-            });
+            try { Hotkey.Send(seq); } catch { }
         }
 
         void RunItem(Item it)
@@ -5552,6 +5553,9 @@ namespace QuickPanel
         public static int Mode = None;
         public static bool Armed = false;      // 触发键已按下，还没松
         public static bool Posted = false;     // 已经通知界面线程开出圆盘了
+        static bool Replayed = false;          // 这一下已经补发过点击了（防止重复补发）
+        static volatile bool Injecting = false; // 正在补发点击（这期间进来的事件一律放行）
+        [ThreadStatic] static int depth;        // 钩子重入深度：万一前两道保险都失灵，还有这一道
         static bool gestured = false;          // 这一按已经被认定成"手势"了
         public static Point StartPoint = Point.Empty;   // 按下的那一点（圆盘就摆在这儿）
         public static Point LastPoint = Point.Empty;    // 最近一次鼠标位置（引导线终点）
@@ -5644,6 +5648,7 @@ namespace QuickPanel
         {
             Armed = false;
             Posted = false;
+            Replayed = false;
             DownWindow = IntPtr.Zero;
             LastSlot = -2;
             LastPoint = Point.Empty;
@@ -5658,90 +5663,119 @@ namespace QuickPanel
 
         static IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam)
         {
-            // 铁律：这个钩子只"看"，绝不吞任何一个鼠标事件，也绝不在这里注入点击。
-            // 一旦在里面拦截/补发，很容易把整台机器的鼠标卡死（前一版就是这么翻车的）。
-            if (code >= 0 && Mode != None)
+            // ========================= 这一段的设计，改之前请务必读完 =========================
+            //
+            // 目标有两个，缺一不可：
+            //   ① 手势呼出圆盘时，下面的窗口完全不知道右键被动过 → 松手不会弹右键菜单；
+            //   ② 原地点右键（没有拖动）→ 右键菜单照常弹出来。
+            // 只有"从按下就接管"才能同时做到这两件事：把 down / move / up 全吞掉（①），
+            // 在"确认没拖动"时用 mouse_event 把这一下点击完整地补发回去（②）。
+            //
+            // 为什么不能像 1.2.1 那样"只吞 up"：
+            //   down 放行、up 吞掉，会让 GetAsyncKeyState(VK_RBUTTON) 永远停在"按下"，
+            //   Windows 认为右键一直按着，左键点任何东西都不再生效 —— 整台机器的鼠标像坏了一样。
+            //   down 也吞掉就不会有这个不一致：状态机从头到尾没被改过。
+            //
+            // 补发出去的那一下会重新回到这个钩子里（走的是同一个低级钩子）。所以最前面那条
+            // LLMHF_INJECTED 判断是保命的：认出"这是我自己发的"，立刻放行，绝不二次处理。
+            // 少了它就会自己触发自己、无限递归，鼠标直接卡死。
+            // =================================================================================
+            if (code < 0 || Mode == None) return Native.CallNextHookEx(hook, code, wParam, lParam);
+
+            // 【保命第二道】正在补发点击，这期间进来的任何事件都直接放行
+            if (Injecting) return Native.CallNextHookEx(hook, code, wParam, lParam);
+
+            // 【保命第三道】同一个线程连续重入超过 2 层，说明补发又绕回自己了，立刻放行
+            if (depth > 2) return Native.CallNextHookEx(hook, code, wParam, lParam);
+            depth++;
+            try
             {
-                try
+                int msg = wParam.ToInt32();
+                int downMsg = Mode == Right ? Native.WM_RBUTTONDOWN : Native.WM_MBUTTONDOWN;
+                int upMsg = Mode == Right ? Native.WM_RBUTTONUP : Native.WM_MBUTTONUP;
+
+                if (msg != downMsg && msg != Native.WM_MOUSEMOVE && msg != upMsg)
+                    return Native.CallNextHookEx(hook, code, wParam, lParam);
+
+                Native.MSLLHOOKSTRUCT ms = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
+
+                // 【保命第一条】自己注入的事件一律放行，不参与任何状态判断
+                if ((ms.flags & Native.LLMHF_INJECTED) != 0)
+                    return Native.CallNextHookEx(hook, code, wParam, lParam);
+
+                if (msg == downMsg)
                 {
-                    int msg = wParam.ToInt32();
-                    int downMsg = Mode == Right ? Native.WM_RBUTTONDOWN : Native.WM_MBUTTONDOWN;
-                    int upMsg = Mode == Right ? Native.WM_RBUTTONUP : Native.WM_MBUTTONUP;
-
-                    if (msg == downMsg || msg == Native.WM_MOUSEMOVE || msg == upMsg)
-                    {
-                        Native.MSLLHOOKSTRUCT ms = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
-
-                        if (msg == downMsg)
-                        {
-                            Armed = true;
-                            Posted = false;
-                            LastSlot = -2;
-                            StartPoint = new Point(ms.pt.X, ms.pt.Y);
-                            LastPoint = StartPoint;
-                            DownWindow = Native.WindowFromPoint(ms.pt);
-                        }
-                        else if (msg == Native.WM_MOUSEMOVE)
-                        {
-                            if (Armed)
-                            {
-                                if (!Posted)
-                                {
-                                    int dx = ms.pt.X - StartPoint.X;
-                                    int dy = ms.pt.Y - StartPoint.Y;
-                                    int th = Threshold;
-                                    if (dx * dx + dy * dy >= th * th)
-                                    {
-                                        Posted = true;
-                                        // 让按下去的那个窗口取消"我正在被按住/捕获鼠标"的状态。
-                                        // 不这么做的话，它会一直攥着鼠标，圆盘上就没有任何反应。
-                                        try { Native.PostMessage(DownWindow, Native.WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero); } catch { }
-                                        Native.PostMessage(Sink, LauncherApp.WM_GEST_SHOW, IntPtr.Zero, IntPtr.Zero);
-                                    }
-                                }
-                                else
-                                {
-                                    Point now = new Point(ms.pt.X, ms.pt.Y);
-                                    int s = -1;
-                                    try { s = LauncherApp.SlotAtCursorForGesture(); } catch { }
-                                    // 格位变了、或者挪了几像素就刷一次：引导线要跟手，但不能每 8 毫秒刷一次
-                                    bool moved = Math.Abs(now.X - LastPoint.X) + Math.Abs(now.Y - LastPoint.Y) >= 5;
-                                    if (s != LastSlot || moved)
-                                    {
-                                        LastSlot = s;
-                                        LastPoint = now;
-                                        Native.PostMessage(Sink, LauncherApp.WM_GEST_HOVER, (IntPtr)s, IntPtr.Zero);
-                                    }
-                                }
-                            }
-                        }
-                        else if (msg == upMsg)
-                        {
-                            if (Armed)
-                            {
-                                Armed = false;
-                                if (Posted)
-                                {
-                                    Posted = false;
-                                    LastSlot = -2;
-                                    // 先让它彻底放弃"被按住/捕获鼠标"的状态，再通知面板执行
-                                    try { Native.PostMessage(DownWindow, Native.WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero); } catch { }
-                                    Native.PostMessage(Sink, LauncherApp.WM_GEST_UP, IntPtr.Zero, IntPtr.Zero);
-
-                                    // 【重要】这一次 up 必须原样放行，不能吞。
-                                    // 代价：下面的窗口会照常收到右键松开、弹出右键菜单，把随后要发的快捷键吃掉；
-                                    // 这个"右键菜单"改用 SendFiles 之后的 Runner 里补一个 Esc 来关（见 RunItem）。
-                                    // 收益：系统的按键状态不会卡住。
-                                    // 1.2.1 试过在这里 return new IntPtr(1) 吞掉 up，结果 GetAsyncKeyState(VK_RBUTTON)
-                                    // 永远停在"按下"，Windows 认为右键一直按着，左键点任何东西都不再生效——
-                                    // 用户看到的就是"整台电脑的鼠标废了"。这条路永远不要再走。
-                                }
-                            }
-                        }
-                    }
+                    Armed = true;
+                    Posted = false;
+                    Replayed = false;
+                    LastSlot = -2;
+                    StartPoint = new Point(ms.pt.X, ms.pt.Y);
+                    LastPoint = StartPoint;
+                    DownWindow = Native.WindowFromPoint(ms.pt);
+                    return new IntPtr(1);   // 按下先按住不给下面：它不知道，后面就不会弹菜单
                 }
-                catch { }
+
+                if (msg == Native.WM_MOUSEMOVE)
+                {
+                    if (!Armed) return Native.CallNextHookEx(hook, code, wParam, lParam);
+
+                    if (!Posted)
+                    {
+                        int dx = ms.pt.X - StartPoint.X;
+                        int dy = ms.pt.Y - StartPoint.Y;
+                        int th = Threshold;
+                        if (dx * dx + dy * dy >= th * th)
+                        {
+                            Posted = true;
+                            // 让按下去的那个窗口放弃"我正在被按住 / 正在捕获鼠标"的状态
+                            try { Native.PostMessage(DownWindow, Native.WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero); } catch { }
+                            Native.PostMessage(Sink, LauncherApp.WM_GEST_SHOW, IntPtr.Zero, IntPtr.Zero);
+                        }
+                        return new IntPtr(1);   // 还没到阈值也先吞着：下面那个窗口不该看见右键在划
+                    }
+
+                    Point now = new Point(ms.pt.X, ms.pt.Y);
+                    int s = -1;
+                    try { s = LauncherApp.SlotAtCursorForGesture(); } catch { }
+                    // 格位变了、或者挪了几像素就刷一次：引导线要跟手，但不能每 8 毫秒刷一次
+                    bool moved = Math.Abs(now.X - LastPoint.X) + Math.Abs(now.Y - LastPoint.Y) >= 5;
+                    if (s != LastSlot || moved)
+                    {
+                        LastSlot = s;
+                        LastPoint = now;
+                        Native.PostMessage(Sink, LauncherApp.WM_GEST_HOVER, (IntPtr)s, IntPtr.Zero);
+                    }
+                    return new IntPtr(1);
+                }
+
+                // ---------- up ----------
+                if (!Armed) return Native.CallNextHookEx(hook, code, wParam, lParam);
+                Armed = false;
+
+                if (Posted)
+                {
+                    // 手势走完了：这个右键从头到尾都没让下层知道，所以它不会弹任何菜单
+                    Posted = false;
+                    LastSlot = -2;
+                    try { Native.PostMessage(DownWindow, Native.WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero); } catch { }
+                    Native.PostMessage(Sink, LauncherApp.WM_GEST_UP, IntPtr.Zero, IntPtr.Zero);
+                    return new IntPtr(1);
+                }
+
+                // 只是原地点了一下、没拖动：把这一下点击完整地还回去，右键菜单照常弹
+                if (!Replayed)
+                {
+                    Replayed = true;
+                    Injecting = true;
+                    try { Native.ReplayClick(Mode); }
+                    catch { }
+                    finally { Injecting = false; }
+                }
+                return new IntPtr(1);
             }
+            catch { }
+            finally { depth--; }
+
             return Native.CallNextHookEx(hook, code, wParam, lParam);
         }
     }
