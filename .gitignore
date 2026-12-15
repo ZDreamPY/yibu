@@ -1,0 +1,19 @@
+# build output
+*.exe
+*.pdb
+*.dll
+obj/
+bin/
+
+# per-user runtime data — must never be committed
+config.json
+icons/
+呼出记录.log
+*.log
+
+# OS / editor noise
+Thumbs.db
+desktop.ini
+.vs/
+.vscode/
+.idea/

@@ -1,0 +1,40 @@
+{
+  "hotkey": "Ctrl+Alt+Space",
+  "startWithWindows": false,
+  "labelMode": 1,
+  "mouseGesture": 0,
+  "profiles": [
+    {
+      "name": "桌面",
+      "process": ["explorer"],
+      "items": [
+        { "icon": "🧾", "label": "记事本", "type": "app", "target": "notepad.exe", "slot": 0 },
+        { "icon": "🧮", "label": "计算器", "type": "app", "target": "calc.exe", "slot": 8 },
+        { "icon": "📁", "label": "下载文件夹", "type": "app", "target": "explorer.exe", "args": "shell:Downloads", "slot": 9 },
+        { "icon": "🖥️", "label": "任务管理器", "type": "keys", "target": "Ctrl+Shift+Esc", "slot": 1 },
+        { "icon": "♻️", "label": "回收站", "type": "cmd", "target": "explorer.exe shell:RecycleBinFolder", "slot": 2 },
+        { "icon": "🗂️", "label": "程序目录", "type": "app", "target": "explorer.exe", "args": ".", "slot": 10 }
+      ]
+    },
+    {
+      "name": "浏览器",
+      "process": ["chrome", "msedge", "firefox", "brave"],
+      "items": [
+        { "icon": "➕", "label": "新标签", "type": "keys", "target": "Ctrl+T", "slot": 0 },
+        { "icon": "🔒", "label": "无痕窗口", "type": "keys", "target": "Ctrl+Shift+N", "slot": 1 },
+        { "icon": "🔍", "label": "搜索", "type": "keys", "target": "Ctrl+L | Ctrl+C", "slot": 2 },
+        { "icon": "🌐", "label": "GitHub", "type": "url", "target": "https://github.com", "slot": 8 }
+      ]
+    },
+    {
+      "name": "通用",
+      "process": [],
+      "items": [
+        { "icon": "📋", "label": "复制", "type": "keys", "target": "Ctrl+C", "slot": 0 },
+        { "icon": "📌", "label": "粘贴", "type": "keys", "target": "Ctrl+V", "slot": 1 },
+        { "icon": "✂️", "label": "剪切", "type": "keys", "target": "Ctrl+X", "slot": 2 },
+        { "icon": "🖥️", "label": "显示桌面", "type": "keys", "target": "Win+D", "slot": 8 }
+      ]
+    }
+  ]
+}
