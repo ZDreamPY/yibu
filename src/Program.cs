@@ -8,8 +8,10 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
@@ -20,8 +22,8 @@ using System.Web.Script.Serialization;
 [assembly: System.Reflection.AssemblyProduct("一步")]
 [assembly: System.Reflection.AssemblyDescription("一步 · 轻量圆形快捷面板")]
 [assembly: System.Reflection.AssemblyCompany("一步")]
-[assembly: System.Reflection.AssemblyVersion("1.2.6.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.2.6.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.3.0.0")]
 
 namespace QuickPanel
 {
@@ -53,6 +55,14 @@ namespace QuickPanel
                     case "cmd": return "命令";
                     case "text": return "文字";
                     case "quicker": return "Quicker";
+                    case "ocr": return "截图取字";
+                    case "ocrt": return "截图转表格";
+                    case "stamp": return "时间戳";
+                    case "b64": return "Base64";
+                    case "urlc": return "URL 编解码";
+                    case "hash": return "文件哈希";
+                    case "topmost": return "窗口置顶";
+                    case "imgzip": return "图片压缩";
                 }
                 return Type;
             }
@@ -834,6 +844,23 @@ namespace QuickPanel
         public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
         [DllImport("user32.dll")]
         public static extern IntPtr GetForegroundWindow();
+
+        // ---- 窗口置顶用 ----
+        public const int GWL_EXSTYLE = -20;
+        public const int WS_EX_TOPMOST = 0x00000008;
+        public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        public static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+        public const uint SWP_NOSIZE = 0x0001;
+        public const uint SWP_NOMOVE = 0x0002;
+        public const uint SWP_NOACTIVATE = 0x0010;
+
+        [DllImport("user32.dll")]
+        public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+        [DllImport("user32.dll")]
+        public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+        [DllImport("user32.dll")]
+        public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter,
+            int X, int Y, int cx, int cy, uint uFlags);
         [DllImport("user32.dll")]
         public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -926,6 +953,9 @@ namespace QuickPanel
 
         [DllImport("user32.dll")]
         public static extern bool IsWindowEnabled(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindow(IntPtr hWnd);
 
         [DllImport("user32.dll")]
         public static extern IntPtr GetCapture();
@@ -2658,6 +2688,15 @@ namespace QuickPanel
             t.Start();
         }
 
+        // 提示条尽量短一点：像哈希那种长内容只露个头，反正完整内容已经在剪贴板里了
+        static string Shorten(string s)
+        {
+            if (s == null) return "";
+            s = s.Replace("\r\n", " ").Replace("\n", " ").Trim();
+            if (s.Length <= 24) return s + " · 已复制";
+            return s.Substring(0, 22) + "… · 已复制";
+        }
+
         // 快捷键呼出的圆盘会抢焦点，执行动作前得先把焦点还给原窗口，所以要等一下；
         // 鼠标呼出的圆盘本来就没抢焦点，直接执行，省掉这 120~160 毫秒的迟滞。
         void AfterFocus(IntPtr win, Action a)
@@ -2695,7 +2734,7 @@ namespace QuickPanel
                         System.Threading.ThreadPool.QueueUserWorkItem(delegate(object st)
                         {
                             try { QuickerBridge.Run(it.Target, it.Args); }
-                            catch (Exception ex) { if (notify != null) notify("调用 Quicker 动作失败：" + ex.Message); }
+                            catch (Exception ex) { if (notify != null) notify("Quicker 失败：" + ex.Message); }
                         });
                     });
                     return;
@@ -2718,6 +2757,107 @@ namespace QuickPanel
                         catch { }
                         SendKeysSmart("Ctrl+V");
                     });
+                    return;
+                }
+
+                // ---------- 办公小工具（都是纯本机操作，不依赖任何第三方软件） ----------
+                if (it.Type == "ocr" || it.Type == "ocrt")
+                {
+                    // 截图取字 / 截图转表格：识别在独立小程序里做，做完就退，主程序内存不受影响
+                    bool asTable = (it.Type == "ocrt");
+                    string msg;
+                    string got = SmallTools.CaptureAndOcr(asTable ? "table" : "text", out msg);
+                    if (got == null)
+                    {
+                        if (msg != null && msg.Length > 0 && notify != null) notify(msg);
+                        return;
+                    }
+                    try { Clipboard.SetText(got); } catch { }
+                    if (notify != null)
+                    {
+                        if (asTable)
+                        {
+                            int rows = 1;
+                            for (int i = 0; i < got.Length; i++) if (got[i] == '\n') rows++;
+                            notify("已转成 " + rows + " 行表格 · Ctrl+V");
+                        }
+                        else
+                            notify("已识别 " + got.Length + " 字 · Ctrl+V");
+                    }
+                    return;
+                }
+
+                if (it.Type == "stamp")
+                {
+                    string st = SmallTools.Stamp(it.Target);
+                    AfterFocus(win, delegate
+                    {
+                        try { Clipboard.SetText(st); } catch { }
+                        SendKeysSmart("Ctrl+V");
+                    });
+                    return;
+                }
+
+                if (it.Type == "b64" || it.Type == "urlc")
+                {
+                    string src = "";
+                    try { if (Clipboard.ContainsText()) src = Clipboard.GetText(); } catch { }
+                    if (src.Length == 0)
+                    {
+                        if (notify != null) notify("剪贴板里没有文字");
+                        return;
+                    }
+                    string err;
+                    string outp = (it.Type == "b64")
+                        ? SmallTools.Base64(it.Target, src, out err)
+                        : SmallTools.UrlCode(it.Target, src, out err);
+                    if (outp == null)
+                    {
+                        if (notify != null) notify(err);
+                        return;
+                    }
+                    try { Clipboard.SetText(outp); } catch { }
+                    if (notify != null) notify(it.Target == "dec" ? "已解码" : "已编码");
+                    return;
+                }
+
+                if (it.Type == "hash" || it.Type == "imgzip")
+                {
+                    bool isZip = (it.Type == "imgzip");
+                    string f = SmallTools.PickFile(
+                        isZip ? "图片 (*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp)|*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp" : "所有文件 (*.*)|*.*",
+                        isZip ? "选一张要压缩的图片" : "选一个要算哈希的文件");
+                    if (f == null) return;
+                    if (isZip)
+                    {
+                        int edge = 1920;
+                        try { if (it.Target.Trim().Length > 0) edge = int.Parse(it.Target.Trim()); }
+                        catch { }
+                        string ze;
+                        string zr = SmallTools.ZipImage(f, edge, out ze);
+                        if (zr == null) { if (notify != null) notify(ze); return; }
+                        try { Clipboard.SetText(zr); } catch { }
+                        if (notify != null) notify(zr);
+                    }
+                    else
+                    {
+                        string he;
+                        string hr = SmallTools.HashFile(f, it.Target, out he);
+                        if (hr == null) { if (notify != null) notify(he); return; }
+                        try { Clipboard.SetText(hr); } catch { }
+                        if (notify != null) notify(Shorten(hr));
+                    }
+                    return;
+                }
+
+                if (it.Type == "topmost")
+                {
+                    // 用呼出圆盘时记下的那个窗口，而不是此刻的前台窗口
+                    // （圆盘一显示，前台可能已经变成圆盘自己了）
+                    IntPtr h = win;
+                    if (h == IntPtr.Zero) h = Native.GetForegroundWindow();
+                    string tr = SmallTools.ToggleTopmost(h);
+                    if (tr != null && notify != null) notify(tr);
                     return;
                 }
 
@@ -2748,7 +2888,440 @@ namespace QuickPanel
             }
             catch (Exception ex)
             {
-                if (notify != null) notify("执行失败：" + ex.Message + "\r\n目标：" + it.Target);
+                if (notify != null) notify("打开失败：" + ex.Message);
+            }
+        }
+    }
+
+    // ========================= 屏幕框选（截图用） =========================
+    // 做法：先把整个屏幕拍下来当背景，再在全屏窗口上把选中区域以外的地方压暗。
+    // 这样不需要任何透明窗口的技巧，多显示器、缩放下都稳。
+    public class CaptureOverlay : Form
+    {
+        Bitmap shot;              // 整屏快照
+        Rectangle vscreen;        // 虚拟屏（多显示器合成后的大矩形）
+        Point anchor;
+        bool dragging;
+        Rectangle sel = Rectangle.Empty;
+        public Bitmap Picked;     // 框选结果（外界负责 Dispose）
+
+        public CaptureOverlay()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            TopMost = true;
+            Cursor = Cursors.Cross;
+            vscreen = SystemInformation.VirtualScreen;
+            Bounds = vscreen;
+            shot = new Bitmap(vscreen.Width, vscreen.Height);
+            using (Graphics g = Graphics.FromImage(shot))
+                g.CopyFromScreen(vscreen.Left, vscreen.Top, 0, 0, vscreen.Size, CopyPixelOperation.SourceCopy);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.DrawImageUnscaled(shot, 0, 0);
+            using (SolidBrush dim = new SolidBrush(Color.FromArgb(130, 0, 0, 0)))
+            {
+                if (sel.Width <= 0 || sel.Height <= 0)
+                {
+                    g.FillRectangle(dim, ClientRectangle);
+                    DrawTip(g, "按住左键拖一个框，把要识别的文字圈起来　·　右键或 Esc 取消");
+                }
+                else
+                {
+                    g.FillRectangle(dim, 0, 0, ClientSize.Width, sel.Top);
+                    g.FillRectangle(dim, 0, sel.Bottom, ClientSize.Width, ClientSize.Height - sel.Bottom);
+                    g.FillRectangle(dim, 0, sel.Top, sel.Left, sel.Height);
+                    g.FillRectangle(dim, sel.Right, sel.Top, ClientSize.Width - sel.Right, sel.Height);
+                    using (Pen pen = new Pen(Color.FromArgb(0, 195, 255), 2))
+                        g.DrawRectangle(pen, sel);
+                    string info = sel.Width + " × " + sel.Height;
+                    using (Font f = new Font("Microsoft YaHei UI", 9f))
+                    {
+                        Size sz = TextRenderer.MeasureText(info, f);
+                        Rectangle box = new Rectangle(sel.Left, sel.Top - sz.Height - 8, sz.Width + 12, sz.Height + 4);
+                        if (box.Top < 0) box.Y = sel.Bottom + 6;
+                        using (SolidBrush bg = new SolidBrush(Color.FromArgb(200, 0, 0, 0)))
+                            g.FillRectangle(bg, box);
+                        TextRenderer.DrawText(g, info, f, box, Color.White,
+                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                    }
+                }
+            }
+        }
+
+        void DrawTip(Graphics g, string text)
+        {
+            using (Font f = new Font("Microsoft YaHei UI", 11f))
+            {
+                Size sz = TextRenderer.MeasureText(text, f);
+                Rectangle box = new Rectangle((ClientSize.Width - sz.Width) / 2 - 20,
+                    (ClientSize.Height - sz.Height) / 2 - 16, sz.Width + 40, sz.Height + 32);
+                using (SolidBrush bg = new SolidBrush(Color.FromArgb(215, 18, 20, 26)))
+                using (Pen p = new Pen(Color.FromArgb(90, 0, 195, 255)))
+                {
+                    g.FillRectangle(bg, box);
+                    g.DrawRectangle(p, box);
+                }
+                TextRenderer.DrawText(g, text, f, box, Color.White,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
+        }
+
+        static Rectangle Norm(Point a, Point b)
+        {
+            int x = Math.Min(a.X, b.X), y = Math.Min(a.Y, b.Y);
+            return new Rectangle(x, y, Math.Abs(a.X - b.X), Math.Abs(a.Y - b.Y));
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Right) { DialogResult = DialogResult.Cancel; Close(); return; }
+            if (e.Button != MouseButtons.Left) return;
+            dragging = true;
+            anchor = e.Location;
+            sel = new Rectangle(anchor.X, anchor.Y, 0, 0);
+            Invalidate();
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (!dragging) return;
+            sel = Norm(anchor, e.Location);
+            Invalidate();
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (!dragging) return;
+            dragging = false;
+            if (sel.Width < 6 || sel.Height < 6) { DialogResult = DialogResult.Cancel; Close(); return; }
+            try { Picked = shot.Clone(sel, shot.PixelFormat); } catch { Picked = null; }
+            DialogResult = Picked != null ? DialogResult.OK : DialogResult.Cancel;
+            Close();
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); return true; }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            base.OnFormClosed(e);
+            if (shot != null) { shot.Dispose(); shot = null; }
+        }
+    }
+
+    // ========================= 办公小工具 =========================
+    // 全部只用 Windows 自带的能力，不引任何第三方库：
+    //   截图取字 = 系统 OCR（跑在独立小程序里，用完即退，主程序内存不涨）
+    //   时间戳 / Base64 / URL / 哈希 / 置顶 / 压图 = 纯代码
+    public static class SmallTools
+    {
+        // ---------- 截图取字 ----------
+        // 返回识别到的文字；取消或失败返回 null，原因写在 msg 里
+        public static string CaptureAndOcr(string mode, out string msg)
+        {
+            msg = "";
+            Bitmap picked = null;
+            using (CaptureOverlay cv = new CaptureOverlay())
+            {
+                if (cv.ShowDialog() != DialogResult.OK) return null;
+                picked = cv.Picked;
+                cv.Picked = null;
+            }
+            if (picked == null) return null;
+
+            string img = null, txt = null;
+            try
+            {
+                img = Path.Combine(Path.GetTempPath(), "yibu_ocr_" + Guid.NewGuid().ToString("N") + ".png");
+                txt = img + ".txt";
+                // 外面留一圈白边：贴着边界的字容易被切掉认不出
+                using (Bitmap padded = Pad(picked, 14)) padded.Save(img, ImageFormat.Png);
+            }
+            catch (Exception ex) { msg = "截图保存失败：" + ex.Message; return null; }
+            finally { picked.Dispose(); }
+
+            try
+            {
+                string exe;
+                try { exe = OcrHelperPath(); }
+                catch (Exception ex) { msg = "识别组件出错：" + ex.Message; return null; }
+                if (exe == null) { msg = "缺少识别组件"; return null; }
+
+                ProcessStartInfo psi = new ProcessStartInfo(exe);
+                psi.Arguments = "\"" + img + "\" \"" + txt + "\" " + mode;
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                Process p = Process.Start(psi);
+                if (!p.WaitForExit(12000))
+                {
+                    try { p.Kill(); } catch { }
+                    msg = "识别超时";
+                    return null;
+                }
+                string text = File.Exists(txt) ? File.ReadAllText(txt, Encoding.UTF8) : "";
+                if (text.StartsWith("ERR:")) { msg = text.Substring(4); return null; }
+                text = text.Trim();
+                if (text.Length == 0) { msg = "没认出文字"; return null; }
+                return text;
+            }
+            catch (Exception ex) { msg = "识别失败：" + ex.Message; return null; }
+            finally
+            {
+                try { if (img != null) File.Delete(img); } catch { }
+                try { if (txt != null) File.Delete(txt); } catch { }
+            }
+        }
+
+        static Bitmap Pad(Bitmap src, int pad)
+        {
+            Bitmap b = new Bitmap(src.Width + pad * 2, src.Height + pad * 2);
+            using (Graphics g = Graphics.FromImage(b))
+            {
+                g.Clear(Color.White);
+                g.DrawImageUnscaled(src, pad, pad);
+            }
+            return b;
+        }
+
+        // 识别组件是内嵌在主程序里的，第一次用到时释放到本地数据目录
+        static string OcrHelperPath()
+        {
+            Stream s = typeof(SmallTools).Assembly.GetManifestResourceStream("yibuOcr.exe");
+            if (s == null) return null;
+            try
+            {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "一步", "bin");
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                string exe = Path.Combine(dir, "yibuOcr.exe");
+
+                bool same = false;
+                try { same = File.Exists(exe) && new FileInfo(exe).Length == s.Length; } catch { }
+                if (same) return exe;
+
+                string tmp = exe + ".new";
+                using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write))
+                {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = s.Read(buf, 0, buf.Length)) > 0) fs.Write(buf, 0, n);
+                }
+                try { if (File.Exists(exe)) File.Delete(exe); } catch { }
+                File.Move(tmp, exe);
+                return exe;
+            }
+            finally { s.Dispose(); }
+        }
+
+        // ---------- 时间戳 ----------
+        public static string Stamp(string fmt)
+        {
+            if (string.IsNullOrEmpty(fmt)) fmt = "yyyy-MM-dd HH:mm:ss";
+            try { return DateTime.Now.ToString(fmt); }
+            catch { return DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"); }
+        }
+
+        // ---------- Base64 ----------
+        public static string Base64(string mode, string input, out string err)
+        {
+            err = null;
+            try
+            {
+                if (mode == "dec")
+                {
+                    string t = input.Replace("\r", "").Replace("\n", "").Replace(" ", "").Replace("\t", "");
+                    return Encoding.UTF8.GetString(Convert.FromBase64String(t));
+                }
+                return Convert.ToBase64String(Encoding.UTF8.GetBytes(input));
+            }
+            catch (Exception ex) { err = "Base64 解码失败（内容不是有效的 Base64）：" + ex.Message; return null; }
+        }
+
+        // ---------- URL 编解码 ----------
+        public static string UrlCode(string mode, string input, out string err)
+        {
+            err = null;
+            try
+            {
+                if (mode == "dec") return Uri.UnescapeDataString(input.Replace("+", " "));
+                return Uri.EscapeDataString(input);
+            }
+            catch (Exception ex) { err = "URL 解码失败：" + ex.Message; return null; }
+        }
+
+        // ---------- 文件哈希 ----------
+        public static string HashFile(string path, string alg, out string err)
+        {
+            err = null;
+            try
+            {
+                HashAlgorithm h;
+                string name;
+                if (alg == "md5") { h = MD5.Create(); name = "MD5"; }
+                else if (alg == "sha1") { h = SHA1.Create(); name = "SHA1"; }
+                else { h = SHA256.Create(); name = "SHA256"; }
+                using (h)
+                using (FileStream fs = File.OpenRead(path))
+                {
+                    byte[] d = h.ComputeHash(fs);
+                    StringBuilder sb = new StringBuilder(d.Length * 2);
+                    for (int i = 0; i < d.Length; i++) sb.Append(d[i].ToString("x2"));
+                    return name + "  " + sb.ToString();
+                }
+            }
+            catch (Exception ex) { err = "算哈希失败：" + ex.Message; return null; }
+        }
+
+        // ---------- 窗口置顶开关 ----------
+        // 当前被「一步」钉住的窗口。同一时间只允许一个：
+        // 钉住新窗口时，上一个自动松开。
+        // 另外不能靠 GetForegroundWindow 判断该取消谁 —— 圆盘一出来，前台窗口
+        // 可能就是圆盘自己，第二次点会变成"给圆盘置顶"，用户看到的则是原来那个
+        // 窗口一直取消不掉。所以用呼出圆盘时记下的那个窗口。
+        static IntPtr topPinned;
+
+        public static string ToggleTopmost(IntPtr h)
+        {
+            // 记录里的窗口关掉了、或被别的工具解掉置顶 → 记录作废
+            if (topPinned != IntPtr.Zero)
+            {
+                if (!Native.IsWindow(topPinned) ||
+                    (Native.GetWindowLong(topPinned, Native.GWL_EXSTYLE) & Native.WS_EX_TOPMOST) == 0)
+                    topPinned = IntPtr.Zero;
+            }
+
+            if (h == IntPtr.Zero) return "没找到窗口";
+            if (IsOwnWindow(h)) return "不能钉「一步」自己";
+
+            bool isTop = (Native.GetWindowLong(h, Native.GWL_EXSTYLE) & Native.WS_EX_TOPMOST) != 0;
+
+            // 点的就是那个已经置顶的窗口 → 取消
+            if (topPinned == h || isTop)
+            {
+                Native.SetWindowPos(h, Native.HWND_NOTOPMOST, 0, 0, 0, 0,
+                    Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+                if (topPinned == h) topPinned = IntPtr.Zero;
+                return "已取消置顶";
+            }
+
+            // 钉新的之前，先把上一个松开：同一时间只留一个置顶窗口
+            bool released = false;
+            if (topPinned != IntPtr.Zero)
+            {
+                Native.SetWindowPos(topPinned, Native.HWND_NOTOPMOST, 0, 0, 0, 0,
+                    Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+                topPinned = IntPtr.Zero;
+                released = true;
+            }
+
+            Native.SetWindowPos(h, Native.HWND_TOPMOST, 0, 0, 0, 0,
+                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+            topPinned = h;
+            return released ? "已置顶（上一个已松开）" : "已置顶";
+        }
+
+        static bool IsOwnWindow(IntPtr h)
+        {
+            try
+            {
+                uint pid;
+                Native.GetWindowThreadProcessId(h, out pid);
+                return pid == (uint)Process.GetCurrentProcess().Id;
+            }
+            catch { return false; }
+        }
+
+        // ---------- 图片压缩 ----------
+        public static string ZipImage(string path, int maxEdge, out string err)
+        {
+            err = null;
+            try
+            {
+                if (maxEdge <= 0) maxEdge = 1920;
+                string dir = Path.GetDirectoryName(path);
+                string name = Path.GetFileNameWithoutExtension(path);
+                string outp = Path.Combine(dir, name + "_压缩.jpg");
+                int i = 2;
+                while (File.Exists(outp)) { outp = Path.Combine(dir, name + "_压缩" + i + ".jpg"); i++; }
+
+                int nw, nh;
+                using (Image src = Image.FromFile(path))
+                {
+                    int w = src.Width, h = src.Height;
+                    double k = 1.0;
+                    if (w > maxEdge || h > maxEdge) k = Math.Min((double)maxEdge / w, (double)maxEdge / h);
+                    nw = Math.Max(1, (int)Math.Round(w * k));
+                    nh = Math.Max(1, (int)Math.Round(h * k));
+                    using (Bitmap b = new Bitmap(nw, nh))
+                    {
+                        using (Graphics g = Graphics.FromImage(b))
+                        {
+                            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                            g.DrawImage(src, 0, 0, nw, nh);
+                        }
+                        SaveJpeg(b, outp, 85L);
+                    }
+                }
+                long before = new FileInfo(path).Length;
+                long after = new FileInfo(outp).Length;
+                return "已压缩 " + Kb(before) + " → " + Kb(after);
+            }
+            catch (Exception ex) { err = "压缩失败：" + ex.Message; return null; }
+        }
+
+        static string Kb(long n)
+        {
+            if (n >= 1048576) return (n / 1048576.0).ToString("0.0") + " MB";
+            return (n / 1024).ToString("0") + " KB";
+        }
+
+        static void SaveJpeg(Bitmap b, string path, long quality)
+        {
+            ImageCodecInfo jpg = null;
+            foreach (ImageCodecInfo c in ImageCodecInfo.GetImageEncoders())
+                if (c.FormatID == ImageFormat.Jpeg.Guid) { jpg = c; break; }
+            if (jpg == null) { b.Save(path, ImageFormat.Jpeg); return; }
+            using (EncoderParameters ps = new EncoderParameters(1))
+            {
+                ps.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
+                b.Save(path, jpg, ps);
+            }
+        }
+
+        // ---------- 挑一个文件：优先用剪贴板里复制过的文件 ----------
+        public static string PickFile(string filter, string title)
+        {
+            try
+            {
+                if (Clipboard.ContainsFileDropList())
+                {
+                    System.Collections.Specialized.StringCollection fs = Clipboard.GetFileDropList();
+                    if (fs.Count > 0) return fs[0];
+                }
+                if (Clipboard.ContainsText())
+                {
+                    string t = Clipboard.GetText().Trim().Trim('"');
+                    if (t.Length > 2 && File.Exists(t)) return t;
+                }
+            }
+            catch { }
+            using (OpenFileDialog d = new OpenFileDialog())
+            {
+                d.Filter = filter;
+                d.Title = title;
+                d.CheckFileExists = true;
+                if (d.ShowDialog() != DialogResult.OK) return null;
+                return d.FileName;
             }
         }
     }
@@ -3300,6 +3873,20 @@ namespace QuickPanel
             Add("新建工作表", "📑", "keys", "Shift+F11", "表格");
             Add("冻结首行（Excel）", "❄", "keys", "Alt+W | F | R", "表格");
 
+            // ---- 办公小工具：全部本机完成，不依赖任何第三方软件 ----
+            Add("截图取字（OCR）", "🔤", "ocr", "", "办公");
+            Add("截图转成表格", "▦", "ocrt", "", "办公");
+            Add("插入当前时间", "🕐", "stamp", "yyyy-MM-dd HH:mm", "办公");
+            Add("插入日期", "📆", "stamp", "yyyy-MM-dd", "办公");
+            Add("Base64 编码", "🔐", "b64", "enc", "办公");
+            Add("Base64 解码", "🔓", "b64", "dec", "办公");
+            Add("URL 编码", "🌐", "urlc", "enc", "办公");
+            Add("URL 解码", "🧭", "urlc", "dec", "办公");
+            Add("文件哈希 SHA256", "#️⃣", "hash", "sha256", "办公");
+            Add("文件哈希 MD5", "#️⃣", "hash", "md5", "办公");
+            Add("窗口置顶开关", "📌", "topmost", "", "办公");
+            Add("图片压缩（长边1920）", "🗜", "imgzip", "1920", "办公");
+
             Label tip = new Label();
             tip.Text = "这些都在本机直接完成，不依赖任何别的软件。选一个点「加进圆盘」：";
             tip.SetBounds(Dpi.Px(16), Dpi.Px(12), Dpi.Px(488), Dpi.Px(20));
@@ -3367,7 +3954,11 @@ namespace QuickPanel
         string iconPng = "";
         bool iconManual;
 
-        static readonly string[] ActionTypes = new string[] { "发送快捷键", "打开网址", "执行命令", "粘贴文字", "Quicker 动作" };
+        static readonly string[] ActionTypes = new string[] {
+            "发送快捷键", "打开网址", "执行命令", "粘贴文字", "Quicker 动作",
+            "截图取字（OCR）", "插入时间戳", "Base64 编/解码", "URL 编/解码",
+            "文件哈希", "窗口置顶开关", "图片压缩", "截图转表格"
+        };
 
         public ItemDialog(bool asApp, Item src)
         {
@@ -3457,6 +4048,7 @@ namespace QuickPanel
             cmbType.DropDownStyle = ComboBoxStyle.DropDownList;
             cmbType.SetBounds(x, Dpi.Px(22), Dpi.Px(160), Dpi.Px(26));
             foreach (string s in ActionTypes) cmbType.Items.Add(s);
+            cmbType.DropDownHeight = Dpi.Px(300);   // 动作类型多了，下拉一次尽量多显示几条
             cmbType.SelectedIndex = 0;
             cmbType.SelectedIndexChanged += TypeChanged;
             pnlAction.Controls.Add(cmbType);
@@ -3572,6 +4164,14 @@ namespace QuickPanel
                 else if (it.Type == "cmd") idx = 2;
                 else if (it.Type == "text") idx = 3;
                 else if (it.Type == "quicker") idx = 4;
+                else if (it.Type == "ocr") idx = 5;
+                else if (it.Type == "stamp") idx = 6;
+                else if (it.Type == "b64") idx = 7;
+                else if (it.Type == "urlc") idx = 8;
+                else if (it.Type == "hash") idx = 9;
+                else if (it.Type == "topmost") idx = 10;
+                else if (it.Type == "imgzip") idx = 11;
+                else if (it.Type == "ocrt") idx = 12;
                 cmbType.SelectedIndex = idx;
                 if (it.Type == "keys")
                 {
@@ -3737,16 +4337,33 @@ namespace QuickPanel
             IconFromFile(exe, false);
         }
 
+        // 内部类型名 → 下拉框序号（必须和 ActionTypes 的顺序一致）
+        static int TypeIndex(string t)
+        {
+            switch (t)
+            {
+                case "url": return 1;
+                case "cmd": return 2;
+                case "text": return 3;
+                case "quicker": return 4;
+                case "ocr": return 5;
+                case "stamp": return 6;
+                case "b64": return 7;
+                case "urlc": return 8;
+                case "hash": return 9;
+                case "topmost": return 10;
+                case "imgzip": return 11;
+                case "ocrt": return 12;
+            }
+            return 0;   // keys
+        }
+
         void TemplateClick(object sender, EventArgs e)
         {
             using (TemplateForm f = new TemplateForm())
             {
                 if (f.ShowDialog(this) != DialogResult.OK) return;
-                int idx = 0;
-                if (f.OutType == "url") idx = 1;
-                else if (f.OutType == "cmd") idx = 2;
-                else if (f.OutType == "text") idx = 3;
-                cmbType.SelectedIndex = idx;
+                cmbType.SelectedIndex = TypeIndex(f.OutType);
                 if (f.OutType == "keys") { keyBox.Value = f.OutTarget; keyBox.ShowValue(); }
                 else txtContent.Text = f.OutTarget;
                 if (txtName.Text.Trim().Length == 0) txtName.Text = f.OutLabel;
@@ -3815,6 +4432,14 @@ namespace QuickPanel
                 case 2: return "cmd";
                 case 3: return "text";
                 case 4: return "quicker";
+                case 5: return "ocr";
+                case 6: return "stamp";
+                case 7: return "b64";
+                case 8: return "urlc";
+                case 9: return "hash";
+                case 10: return "topmost";
+                case 11: return "imgzip";
+                case 12: return "ocrt";
             }
             return "keys";
         }
@@ -3826,13 +4451,46 @@ namespace QuickPanel
 
             keyBox.Visible = (t == "keys");
             btnKeyFill.Visible = (t == "keys");
-            txtContent.Visible = (t != "keys");
+            // 截图取字、截图转表格和置顶开关不需要填任何东西
+            txtContent.Visible = (t != "keys" && t != "ocr" && t != "ocrt" && t != "topmost");
             lblKeyHint.Visible = (t == "keys");
             lblQuickerState.Visible = (t == "quicker");
 
             if (t == "keys")
             {
                 lblHint.Text = "";
+            }
+            else if (t == "ocr")
+            {
+                lblHint.Text = "点下去后在屏幕上拖一个框，框里的文字会识别出来并复制到剪贴板";
+            }
+            else if (t == "ocrt")
+            {
+                lblHint.Text = "拖一个框圈住表格，会按各列的位置对齐，列之间用制表符隔开，粘到 Excel 就是分好的列";
+            }
+            else if (t == "stamp")
+            {
+                lblHint.Text = "时间格式，例如 yyyy-MM-dd HH:mm　留空就是 年-月-日 时:分:秒";
+            }
+            else if (t == "b64")
+            {
+                lblHint.Text = "填 enc 表示把剪贴板文字编码，填 dec 表示解码";
+            }
+            else if (t == "urlc")
+            {
+                lblHint.Text = "填 enc 表示 URL 编码，填 dec 表示解码";
+            }
+            else if (t == "hash")
+            {
+                lblHint.Text = "填 md5 或 sha1 或 sha256，选文件后把哈希复制到剪贴板";
+            }
+            else if (t == "topmost")
+            {
+                lblHint.Text = "点一下把当前最前面的窗口钉在最前，再点一下取消";
+            }
+            else if (t == "imgzip")
+            {
+                lblHint.Text = "最大边长（像素），留空按 1920。会生成一张「原名_压缩.jpg」";
             }
             else if (t == "url")
             {
@@ -3879,7 +4537,9 @@ namespace QuickPanel
                 MessageBox.Show("请填一个名称，圆盘上要显示它。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            if (target.Length == 0)
+            // 截图取字、置顶开关、时间戳（留空用默认格式）这三类不需要填内容
+            bool noContent = (type == "ocr" || type == "ocrt" || type == "topmost" || type == "stamp");
+            if (target.Length == 0 && !noContent)
             {
                 MessageBox.Show(appMode ? "请选择或填写程序路径。" : "请填写动作内容。", "提示",
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -5444,7 +6104,7 @@ namespace QuickPanel
             if (p == null || p.Items.Count == 0)
             {
                 if (!byGesture)
-                    Notify("当前窗口（" + (proc.Length > 0 ? proc : "未知") + "）还没有按钮。\r\n到「设置」里给它加几个吧。", ToolTipIcon.Info);
+                    Notify((proc.Length > 0 ? proc : "这个窗口") + " 还没有按钮", ToolTipIcon.Info);
                 return;
             }
 
