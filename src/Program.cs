@@ -22,8 +22,8 @@ using System.Web.Script.Serialization;
 [assembly: System.Reflection.AssemblyProduct("一步")]
 [assembly: System.Reflection.AssemblyDescription("一步 · 轻量圆形快捷面板")]
 [assembly: System.Reflection.AssemblyCompany("一步")]
-[assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.3.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.3.1.0")]
 
 namespace QuickPanel
 {
@@ -2719,6 +2719,38 @@ namespace QuickPanel
             try { Hotkey.Send(seq); } catch { }
         }
 
+        // 启动外部程序时，把"工作目录"设成程序自己所在的文件夹。
+        // 有些程序（OBS 就是典型）会去自己的工作目录下面找 locale、data 之类的东西，
+        // 工作目录如果继承成「一步」的目录，就会弹 Failed to find locale/en-US.ini 然后起不来。
+        // 用资源管理器双击时，系统给的工作目录正好是程序所在目录，所以那里一切正常。
+        static void SetWorkDir(ProcessStartInfo psi, string path)
+        {
+            try
+            {
+                if (psi == null || string.IsNullOrEmpty(path)) return;
+                string p = path.Trim().Trim('"');
+                // 只有名字（notepad.exe、calc.exe）就交给系统处理，别乱改
+                if (p.IndexOf('\\') < 0 && p.IndexOf('/') < 0) return;
+                if (!File.Exists(p)) return;
+                psi.WorkingDirectory = Path.GetDirectoryName(p);
+            }
+            catch { }
+        }
+
+        // 从一条命令行里取出要执行的那个程序（支持带引号的路径）
+        static string FirstToken(string cmd)
+        {
+            if (cmd == null) return "";
+            string s = cmd.Trim();
+            if (s.StartsWith("\""))
+            {
+                int q = s.IndexOf('"', 1);
+                return q > 1 ? s.Substring(1, q - 1) : "";
+            }
+            int sp = s.IndexOf(' ');
+            return sp > 0 ? s.Substring(0, sp) : s;
+        }
+
         void RunItem(Item it)
         {
             HidePanel();
@@ -2869,6 +2901,7 @@ namespace QuickPanel
                     psi.CreateNoWindow = true;
                     psi.UseShellExecute = false;
                     psi.WindowStyle = ProcessWindowStyle.Hidden;
+                    SetWorkDir(psi, FirstToken(it.Target));
                     Process.Start(psi);
                     return;
                 }
@@ -2878,12 +2911,14 @@ namespace QuickPanel
                     ProcessStartInfo pa = new ProcessStartInfo(target);
                     pa.UseShellExecute = true;
                     pa.Arguments = it.Args;
+                    SetWorkDir(pa, target);
                     Process.Start(pa);
                     return;
                 }
 
                 ProcessStartInfo si = new ProcessStartInfo(target);
                 si.UseShellExecute = true;
+                SetWorkDir(si, target);
                 Process.Start(si);
             }
             catch (Exception ex)
