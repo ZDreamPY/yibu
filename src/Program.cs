@@ -63,6 +63,7 @@ namespace QuickPanel
                     case "hash": return "文件哈希";
                     case "topmost": return "窗口置顶";
                     case "imgzip": return "图片压缩";
+                    case "snippets": return "常用话术";
                 }
                 return Type;
             }
@@ -73,6 +74,25 @@ namespace QuickPanel
             if (Args.Length > 0) return Target + "  " + Args;
             return Target;
         }
+    }
+
+    // ========================= 常用话术（客服固定回复模板） =========================
+    // 话术独立存 snippets.json，不和圆盘配置混在一起：弹窗用到才读，用完即释放，不常驻、不建数据库。
+    public class SnippetEntry
+    {
+        public string Title = "";   // 列表上显示的短标题
+        public string Body = "";    // 点一下复制并粘贴出去的原文（可含换行）
+    }
+
+    public class SnippetGroup
+    {
+        public string Name = "";
+        public List<SnippetEntry> Entries = new List<SnippetEntry>();
+    }
+
+    public class SnippetBook
+    {
+        public List<SnippetGroup> Groups = new List<SnippetGroup>();
     }
 
     public class Profile
@@ -433,6 +453,7 @@ namespace QuickPanel
             any.Items.Add(It("📁", "下载文件夹", "app", "explorer.exe", "shell:Downloads"));
             any.Items.Add(It("🖥️", "任务管理器", "keys", "Ctrl+Shift+Esc", ""));
             any.Items.Add(It("♻️", "回收站", "cmd", "explorer.exe shell:RecycleBinFolder", ""));
+            any.Items.Add(It("💬", "常用话术", "snippets", "", ""));
             c.Profiles.Add(any);
 
             return c;
@@ -443,6 +464,118 @@ namespace QuickPanel
             Item i = new Item();
             i.Icon = icon; i.Label = label; i.Type = type; i.Target = target; i.Args = args;
             return i;
+        }
+    }
+
+    // ========================= 话术文件读写（snippets.json） =========================
+    public static class SnippetStore
+    {
+        public static string FilePath()
+        {
+            return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "snippets.json");
+        }
+
+        public static SnippetBook Load(string path)
+        {
+            SnippetBook book = new SnippetBook();
+            try
+            {
+                if (!File.Exists(path)) return book;
+                string text = File.ReadAllText(path, Encoding.UTF8);
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                object root = ser.DeserializeObject(text);
+                Dictionary<string, object> d = root as Dictionary<string, object>;
+                object[] arr = d != null ? GetArr(d, "groups") : null;
+                if (arr == null) return book;
+                foreach (object og in arr)
+                {
+                    Dictionary<string, object> gd = og as Dictionary<string, object>;
+                    if (gd == null) continue;
+                    SnippetGroup g = new SnippetGroup();
+                    g.Name = GetStr(gd, "name", "未分类");
+                    object[] es = GetArr(gd, "entries");
+                    if (es != null)
+                    {
+                        foreach (object oe in es)
+                        {
+                            Dictionary<string, object> ed = oe as Dictionary<string, object>;
+                            if (ed == null) continue;
+                            SnippetEntry e = new SnippetEntry();
+                            e.Title = GetStr(ed, "title", "");
+                            e.Body = GetStr(ed, "body", "");
+                            if (e.Title.Length == 0 && e.Body.Length == 0) continue;
+                            g.Entries.Add(e);
+                        }
+                    }
+                    book.Groups.Add(g);
+                }
+            }
+            catch { /* 读坏了就当空话术，不影响主程序 */ }
+            return book;
+        }
+
+        public static void Save(string path, SnippetBook book)
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.Append("{\r\n  \"groups\": [");
+            if (book.Groups.Count == 0) { sb.Append("]\r\n}\r\n"); File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false)); return; }
+            sb.Append("\r\n");
+            for (int i = 0; i < book.Groups.Count; i++)
+            {
+                SnippetGroup g = book.Groups[i];
+                sb.Append("    {\r\n      \"name\": "); WStr(sb, g.Name); sb.Append(",\r\n      \"entries\": [");
+                if (g.Entries.Count > 0) sb.Append("\r\n");
+                for (int j = 0; j < g.Entries.Count; j++)
+                {
+                    SnippetEntry e = g.Entries[j];
+                    sb.Append("        { \"title\": "); WStr(sb, e.Title); sb.Append(", \"body\": "); WStr(sb, e.Body); sb.Append(" }");
+                    if (j < g.Entries.Count - 1) sb.Append(",");
+                    sb.Append("\r\n");
+                }
+                if (g.Entries.Count > 0) sb.Append("      ");
+                sb.Append("] }\r\n");
+                if (i < book.Groups.Count - 1) sb.Append("    ,\r\n");
+            }
+            sb.Append("  ]\r\n}\r\n");
+            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+        }
+
+        static string GetStr(Dictionary<string, object> d, string key, string def)
+        {
+            object v;
+            if (d != null && d.TryGetValue(key, out v) && v != null) return Convert.ToString(v);
+            return def;
+        }
+
+        static object[] GetArr(Dictionary<string, object> d, string key)
+        {
+            object v;
+            if (d == null || !d.TryGetValue(key, out v) || v == null) return null;
+            object[] a = v as object[];
+            if (a != null) return a;
+            return new object[] { v };
+        }
+
+        static void WStr(StringBuilder sb, string s)
+        {
+            if (s == null) s = "";
+            sb.Append('"');
+            foreach (char ch in s)
+            {
+                switch (ch)
+                {
+                    case '"': sb.Append("\\\""); break;
+                    case '\\': sb.Append("\\\\"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if (ch < ' ') sb.Append("\\u").Append(((int)ch).ToString("x4"));
+                        else sb.Append(ch);
+                        break;
+                }
+            }
+            sb.Append('"');
         }
     }
 
@@ -2688,6 +2821,33 @@ namespace QuickPanel
             t.Start();
         }
 
+        // 打开「常用话术」弹窗：从磁盘读话术（用到才读），弹出后选一条直接粘回原窗口。
+        void OpenSnippetPanel(IntPtr win)
+        {
+            SnippetBook book;
+            try { book = SnippetStore.Load(SnippetStore.FilePath()); }
+            catch { book = new SnippetBook(); }
+
+            // 圆盘已经 HidePanel，稍等一拍让窗口收干净再弹窗
+            Delay(90, delegate
+            {
+                LauncherApp.ModalOpen = true;
+                SnippetForm f = null;
+                try
+                {
+                    f = new SnippetForm(book, win);
+                    LauncherApp.ActiveSnippet = f;
+                    f.ShowDialog();
+                }
+                catch { }
+                finally
+                {
+                    LauncherApp.ActiveSnippet = null;
+                    LauncherApp.ModalOpen = false;
+                }
+            });
+        }
+
         // 提示条尽量短一点：像哈希那种长内容只露个头，反正完整内容已经在剪贴板里了
         static string Shorten(string s)
         {
@@ -2789,6 +2949,12 @@ namespace QuickPanel
                         catch { }
                         SendKeysSmart("Ctrl+V");
                     });
+                    return;
+                }
+
+                if (it.Type == "snippets")
+                {
+                    OpenSnippetPanel(win);
                     return;
                 }
 
@@ -2912,19 +3078,41 @@ namespace QuickPanel
                     pa.UseShellExecute = true;
                     pa.Arguments = it.Args;
                     SetWorkDir(pa, target);
-                    Process.Start(pa);
+                    BringUp(Process.Start(pa));
                     return;
                 }
 
                 ProcessStartInfo si = new ProcessStartInfo(target);
                 si.UseShellExecute = true;
                 SetWorkDir(si, target);
-                Process.Start(si);
+                BringUp(Process.Start(si));
             }
             catch (Exception ex)
             {
                 if (notify != null) notify("打开失败：" + ex.Message);
             }
+        }
+
+        // 拉起外部程序/网址后，等主窗口起来再把它提到前台，避免被当前窗口压在后面看不到
+        // 慢启动程序首轮可能还没主窗口句柄，分多轮短轮询，取到即前置，最多等约 1.2s
+        static void BringUp(Process p)
+        {
+            if (p == null) return;
+            int tries = 0;
+            Action step = null;
+            step = delegate
+            {
+                try
+                {
+                    p.Refresh();
+                    IntPtr h = p.MainWindowHandle;
+                    if (h == IntPtr.Zero && tries == 0) { p.WaitForInputIdle(1500); p.Refresh(); h = p.MainWindowHandle; }
+                    if (h != IntPtr.Zero) { Native.ForceForeground(h); return; }
+                    if (++tries < 5) Delay(250, step);
+                }
+                catch { }
+            };
+            Delay(200, step);
         }
     }
 
@@ -3618,6 +3806,7 @@ namespace QuickPanel
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
+            TopMost = false;
             StartPosition = FormStartPosition.CenterParent;
             ClientSize = new Size(Dpi.Px(470), Dpi.Px(168));
             BackColor = Skin.Win;
@@ -3655,6 +3844,7 @@ namespace QuickPanel
         {
             base.OnShown(e);
             Skin.Apply(this);
+            Skin.FrontOnce(this);
             box.Focus();
             box.SelectAll();
         }
@@ -3676,11 +3866,22 @@ namespace QuickPanel
         public static readonly Color Win = Color.FromArgb(12, 9, 22);
         public static readonly Color Panel = Color.FromArgb(21, 16, 38);
         public static readonly Color Chip = Color.FromArgb(28, 22, 48);
+        public static readonly Color Input = Color.FromArgb(17, 13, 31);
         public static readonly Color Line = Color.FromArgb(62, 48, 104);
         public static readonly Color TextMain = Color.FromArgb(228, 234, 248);
         public static readonly Color TextSub = Color.FromArgb(148, 158, 184);
         public static readonly Color Accent = Color.FromArgb(0, 216, 255);
         public static readonly Color AccentDark = Color.FromArgb(0, 74, 96);
+        public static readonly Color Hover = Color.FromArgb(44, 34, 74);
+
+        // 打开时一次性提到前台：只在出现的这一刻前置，不做永久置顶；用户再点别的软件，别的窗口正常盖上来。
+        public static void FrontOnce(Form f)
+        {
+            if (f == null || f.Handle == IntPtr.Zero) return;
+            Native.ForceForeground(f.Handle);
+            f.Activate();
+            f.BringToFront();
+        }
 
         public static void Apply(Control root)
         {
@@ -3694,6 +3895,38 @@ namespace QuickPanel
                 Native.DarkTitle(f.Handle);
             }
             foreach (Control c in root.Controls) ApplyOne(c);
+            ApplyMenus(root);
+        }
+
+        // 右键菜单/下拉也跟着深色，避免在深色界面里弹出系统浅色块
+        static void ApplyMenus(Control root)
+        {
+            Queue<Control> q = new Queue<Control>();
+            q.Enqueue(root);
+            while (q.Count > 0)
+            {
+                Control c = q.Dequeue();
+                if (c.ContextMenuStrip != null) StyleMenu(c.ContextMenuStrip);
+                foreach (Control k in c.Controls) q.Enqueue(k);
+            }
+        }
+
+        static void StyleMenu(ContextMenuStrip cm)
+        {
+            cm.BackColor = Panel;
+            cm.ForeColor = TextMain;
+            foreach (ToolStripItem it in cm.Items) StyleItem(it);
+        }
+
+        static void StyleItem(ToolStripItem it)
+        {
+            it.BackColor = Panel;
+            it.ForeColor = TextMain;
+            ToolStripMenuItem mi = it as ToolStripMenuItem;
+            if (mi != null)
+            {
+                foreach (ToolStripItem sub in mi.DropDownItems) StyleItem(sub);
+            }
         }
 
         static void ApplyOne(Control c)
@@ -3709,20 +3942,22 @@ namespace QuickPanel
             }
             else if (c is TextBox)
             {
-                c.BackColor = Panel;
+                c.BackColor = Input;
                 c.ForeColor = TextMain;
+                ((TextBox)c).BorderStyle = BorderStyle.FixedSingle;
             }
             else if (c is ComboBox)
             {
                 ComboBox cb = (ComboBox)c;
                 cb.FlatStyle = FlatStyle.Flat;
-                cb.BackColor = Panel;
+                cb.BackColor = Input;
                 cb.ForeColor = TextMain;
             }
             else if (c is ListBox)
             {
                 c.BackColor = Panel;
                 c.ForeColor = TextMain;
+                ((ListBox)c).BorderStyle = BorderStyle.None;
             }
             else if (c is ListView)
             {
@@ -3732,7 +3967,7 @@ namespace QuickPanel
             else if (c is CheckBox)
             {
                 c.BackColor = Color.Transparent;
-                c.ForeColor = TextSub;
+                c.ForeColor = TextMain;
             }
             else if (c is Button)
             {
@@ -3743,9 +3978,9 @@ namespace QuickPanel
                 b.BackColor = primary ? AccentDark : Chip;
                 b.ForeColor = primary ? Color.FromArgb(190, 250, 255) : TextMain;
                 b.FlatAppearance.BorderColor = primary ? Accent : Line;
-                b.FlatAppearance.MouseOverBackColor = primary
-                    ? Color.FromArgb(0, 104, 134)
-                    : Color.FromArgb(44, 34, 74);
+                b.FlatAppearance.BorderSize = 1;
+                b.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(0, 104, 134) : Hover;
+                b.FlatAppearance.MouseDownBackColor = AccentDark;
             }
             else if (c is Panel || c is GroupBox || c is TabControl)
             {
@@ -3867,6 +4102,7 @@ namespace QuickPanel
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
+            TopMost = false;
             AutoScaleMode = AutoScaleMode.None;
             Font = new Font("Microsoft YaHei UI", 9f);
             ClientSize = new Size(Dpi.Px(520), Dpi.Px(500));
@@ -3921,6 +4157,7 @@ namespace QuickPanel
             Add("文件哈希 MD5", "#️⃣", "hash", "md5", "办公");
             Add("窗口置顶开关", "📌", "topmost", "", "办公");
             Add("图片压缩（长边1920）", "🗜", "imgzip", "1920", "办公");
+            Add("常用话术（客服固定回复）", "💬", "snippets", "", "话术");
 
             Label tip = new Label();
             tip.Text = "这些都在本机直接完成，不依赖任何别的软件。选一个点「加进圆盘」：";
@@ -3955,7 +4192,7 @@ namespace QuickPanel
             Controls.Add(cancel);
             CancelButton = cancel;
 
-            Shown += delegate { Skin.Apply(this); };
+            Shown += delegate { Skin.Apply(this); Skin.FrontOnce(this); };
         }
 
         void OkClick(object sender, EventArgs e)
@@ -3971,9 +4208,524 @@ namespace QuickPanel
         }
     }
 
+    // ========================= 常用话术弹窗 =========================
+    // 圆盘上只放一个「常用话术」入口；点进来后按顶部标签页分类，单击条目直接复制并粘回原窗口。
+    // 窗口用完即关即 Dispose，不驻留、不建后台线程/定时器/数据库。
+    public class SnippetForm : Form
+    {
+        readonly SnippetBook book;
+        readonly IntPtr targetWindow;
+
+        TabControl tabs;
+        ListBox list;
+        Label emptyTip;
+        Font titleFont, noteFont;
+        bool closing;
+        bool everActivated;          // 窗口是否真正激活过，避免刚弹出时的焦点抖动误关
+        DateTime shownAt = DateTime.MinValue;
+
+        public SnippetForm(SnippetBook book, IntPtr target)
+        {
+            this.book = book ?? new SnippetBook();
+            targetWindow = target;
+
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            StartPosition = FormStartPosition.Manual;   // 手动定位到鼠标附近，不居中
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            TopMost = false;   // 只在弹出这一刻前置，不做永久置顶；点别的软件可正常切走
+            AutoScaleMode = AutoScaleMode.None;
+            Font = new Font("Microsoft YaHei UI", 10f);
+            ClientSize = new Size(Dpi.Px(380), Dpi.Px(300));
+            KeyPreview = true;
+
+            titleFont = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold);
+            noteFont = new Font("Microsoft YaHei UI", 9.5f);
+
+            tabs = new TabControl();
+            tabs.SetBounds(Dpi.Px(10), Dpi.Px(8), Dpi.Px(360), Dpi.Px(30));
+            tabs.Alignment = TabAlignment.Top;
+            tabs.SelectedIndexChanged += delegate { Relist(); };
+            Controls.Add(tabs);
+
+            list = new ListBox();
+            list.IntegralHeight = false;
+            list.DrawMode = DrawMode.OwnerDrawFixed;
+            list.ItemHeight = Dpi.Px(52);
+            list.BorderStyle = BorderStyle.None;
+            list.DrawItem += ListDraw;
+            list.DoubleClick += delegate { Pick(); };
+            list.Click += delegate { Pick(); };
+            Controls.Add(list);
+
+            emptyTip = new Label();
+            emptyTip.ForeColor = Skin.TextSub;
+            emptyTip.Font = new Font("Microsoft YaHei UI", 9.5f);
+            emptyTip.TextAlign = ContentAlignment.MiddleCenter;
+            Controls.Add(emptyTip);
+
+            BuildTabs();
+            Relist();
+            PositionNearCursor();
+
+            Shown += delegate
+            {
+                Skin.Apply(this);
+                shownAt = DateTime.Now;
+                Native.ForceForeground(Handle);
+                Activate();
+                BringToFront();
+                Focus();
+                list.Focus();
+            };
+        }
+
+        protected override void OnActivated(EventArgs e)
+        {
+            base.OnActivated(e);
+            everActivated = true;
+        }
+
+        // 没选话术就点到别的窗口/桌面/任务栏：弹窗失去激活，直接自己关掉。
+        // 不能让它压在后台——那样 ModalOpen 一直卡住，圆盘再次呼出会被拦截不生效。
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            if (closing) return;
+            if (!everActivated) return;
+            if (shownAt != DateTime.MinValue && (DateTime.Now - shownAt).TotalMilliseconds < 220) return;  // 刚弹出的抖动不关
+            Delay(30, CloseIt);
+        }
+
+        // 弹窗贴着鼠标弹出，并回收进屏幕工作区，避免被屏幕边缘裁掉
+        void PositionNearCursor()
+        {
+            Native.POINT mp;
+            if (!Native.GetCursorPos(out mp)) return;
+            Screen sc = Screen.FromPoint(new Point(mp.X, mp.Y));
+            Rectangle wa = sc.WorkingArea;
+            int w = Width, h = Height;
+            int x = mp.X + Dpi.Px(12);
+            int y = mp.Y + Dpi.Px(12);
+            if (x + w > wa.Right) x = mp.X - w - Dpi.Px(12);   // 右侧放不下，翻到鼠标左边
+            if (y + h > wa.Bottom) y = wa.Bottom - h;
+            if (x < wa.Left) x = wa.Left;
+            if (y < wa.Top) y = wa.Top;
+            Location = new Point(x, y);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (titleFont != null) { titleFont.Dispose(); titleFont = null; }
+                if (noteFont != null) { noteFont.Dispose(); noteFont = null; }
+            }
+            base.Dispose(disposing);
+        }
+
+        void BuildTabs()
+        {
+            tabs.TabPages.Clear();
+            foreach (SnippetGroup g in book.Groups)
+            {
+                TabPage tp = new TabPage(g.Name);
+                tp.Padding = new Padding(0);
+                tabs.TabPages.Add(tp);
+            }
+            // 列表放在标签条下面（TabControl 只占顶部标签高度，不再盖住列表）
+            list.SetBounds(Dpi.Px(10), Dpi.Px(44), Dpi.Px(360), Dpi.Px(248));
+            emptyTip.SetBounds(Dpi.Px(10), Dpi.Px(120), Dpi.Px(360), Dpi.Px(60));
+        }
+
+        SnippetGroup CurrentGroup()
+        {
+            int i = tabs.SelectedIndex;
+            if (i < 0 || i >= book.Groups.Count) return null;
+            return book.Groups[i];
+        }
+
+        void Relist()
+        {
+            list.Items.Clear();
+            SnippetGroup g = CurrentGroup();
+            if (g == null) return;
+            foreach (SnippetEntry e in g.Entries) list.Items.Add(e);
+            emptyTip.Visible = list.Items.Count == 0;
+            emptyTip.Text = "这个分类还没有话术。\r\n到「设置 → 常用话术」里添加。";
+        }
+
+        void ListDraw(object sender, DrawItemEventArgs e)
+        {
+            if (e.Index < 0 || e.Index >= list.Items.Count) return;
+            SnippetEntry e2 = list.Items[e.Index] as SnippetEntry;
+            if (e2 == null) return;
+            bool sel = (e.State & DrawItemState.Selected) != 0;
+            using (SolidBrush bg = new SolidBrush(sel ? Skin.AccentDark : Skin.Panel))
+                e.Graphics.FillRectangle(bg, e.Bounds);
+
+            int pad = Dpi.Px(12);
+            Rectangle tr = new Rectangle(e.Bounds.X + pad, e.Bounds.Y + Dpi.Px(9),
+                e.Bounds.Width - pad * 2, Dpi.Px(20));
+            TextRenderer.DrawText(e.Graphics, e2.Title, titleFont, tr,
+                sel ? Color.White : Skin.TextMain,
+                TextFormatFlags.Top | TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+
+            string note = (e2.Body ?? "").Replace("\r\n", " ").Replace("\n", " ").Trim();
+            if (note.Length > 34) note = note.Substring(0, 34) + "…";
+            Rectangle nr = new Rectangle(e.Bounds.X + pad, e.Bounds.Y + Dpi.Px(30),
+                e.Bounds.Width - pad * 2, Dpi.Px(18));
+            TextRenderer.DrawText(e.Graphics, note, noteFont, nr, Skin.TextSub,
+                TextFormatFlags.Top | TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape) { CloseIt(); e.Handled = true; return; }
+            base.OnKeyDown(e);
+        }
+
+        void Pick()
+        {
+            if (closing) return;
+            SnippetEntry e = list.SelectedItem as SnippetEntry;
+            if (e == null || e.Body.Length == 0) return;
+            string body = e.Body;
+            CloseIt();
+            // 弹窗关闭后把焦点还给原窗口，再复制 + 粘出去（沿用圆盘 text 动作的流程）
+            Delay(60, delegate
+            {
+                if (targetWindow != IntPtr.Zero) Native.ForceForeground(targetWindow);
+                Delay(60, delegate { Paste(body); });
+            });
+        }
+
+        void Paste(string body)
+        {
+            // 静默复制 + 粘贴，不弹托盘气泡：气泡会抢焦点，导致话术没能落进原窗口输入框
+            try { Clipboard.SetText(body); } catch { }
+            try { Hotkey.Send("Ctrl+V"); } catch { }
+        }
+
+        void CloseIt()
+        {
+            if (closing) return;
+            closing = true;
+            try { Close(); } catch { }
+        }
+
+        static void Delay(int ms, Action a)
+        {
+            Timer t = new Timer();
+            t.Interval = ms;
+            t.Tick += delegate { t.Stop(); t.Dispose(); a(); };
+            t.Start();
+        }
+    }
+
+    // ========================= 常用话术管理窗 =========================
+    public class SnippetManageForm : Form
+    {
+        SnippetBook book;
+        ListBox lstGroups, lstEntries;
+        TextBox txtGroup, txtTitle, txtBody;
+        Button bGNew, bGDel, bGUp, bGDn;
+        Button bENew, bEDel, bEUp, bEDn;
+        int curGroup = -1, curEntry = -1;
+        bool loading;
+        bool busy;   // 事件重入锁：刷新过程中挡住再次进入事件，杜绝事件来回触发把栈吃满
+
+        public SnippetManageForm()
+        {
+            Text = "常用话术管理";
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            StartPosition = FormStartPosition.CenterParent;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            TopMost = false;
+            AutoScaleMode = AutoScaleMode.None;
+            Font = new Font("Microsoft YaHei UI", 9f);
+            ClientSize = new Size(Dpi.Px(720), Dpi.Px(520));
+            loading = true;
+
+            try { book = SnippetStore.Load(SnippetStore.FilePath()); }
+            catch { book = new SnippetBook(); }
+            if (book.Groups.Count == 0) book.Groups.Add(new SnippetGroup { Name = "售前咨询" });
+
+            Label lg = new Label();
+            lg.Text = "分类";
+            lg.SetBounds(Dpi.Px(18), Dpi.Px(16), Dpi.Px(120), Dpi.Px(18));
+            Controls.Add(lg);
+
+            lstGroups = new ListBox();
+            lstGroups.SetBounds(Dpi.Px(18), Dpi.Px(38), Dpi.Px(190), Dpi.Px(380));
+            lstGroups.IntegralHeight = false;
+            lstGroups.SelectedIndexChanged += delegate { if (!loading && !busy) SafeInvoke(SelectGroup); };
+            lstGroups.DoubleClick += delegate { /* 双击不做任何动作，避免默认双击行为触发重入 */ };
+            Controls.Add(lstGroups);
+
+            txtGroup = new TextBox();
+            txtGroup.SetBounds(Dpi.Px(18), Dpi.Px(424), Dpi.Px(190), Dpi.Px(26));
+            Controls.Add(txtGroup);
+
+            bGNew = MkBtn("新分类", Dpi.Px(18), Dpi.Px(456), Dpi.Px(56));
+            bGNew.Click += delegate { SafeInvoke(GroupNew); };
+            bGDel = MkBtn("删除", Dpi.Px(78), Dpi.Px(456), Dpi.Px(46));
+            bGDel.Click += delegate { SafeInvoke(GroupDel); };
+            bGUp = MkBtn("↑", Dpi.Px(128), Dpi.Px(456), Dpi.Px(36));
+            bGUp.Click += delegate { SafeInvoke(delegate { GroupMove(-1); }); };
+            bGDn = MkBtn("↓", Dpi.Px(168), Dpi.Px(456), Dpi.Px(36));
+            bGDn.Click += delegate { SafeInvoke(delegate { GroupMove(1); }); };
+
+            Label le = new Label();
+            le.Text = "话术（单击编辑，正文＝点一下复制粘贴出去的内容）";
+            le.SetBounds(Dpi.Px(230), Dpi.Px(16), Dpi.Px(470), Dpi.Px(18));
+            Controls.Add(le);
+
+            lstEntries = new ListBox();
+            lstEntries.SetBounds(Dpi.Px(230), Dpi.Px(38), Dpi.Px(470), Dpi.Px(180));
+            lstEntries.IntegralHeight = false;
+            lstEntries.SelectedIndexChanged += delegate { if (!loading && !busy) SafeInvoke(SelectEntry); };
+            lstEntries.DoubleClick += delegate { /* 双击不做任何动作，避免默认双击行为触发重入 */ };
+            Controls.Add(lstEntries);
+
+            Label lt = new Label();
+            lt.Text = "标题";
+            lt.SetBounds(Dpi.Px(230), Dpi.Px(226), Dpi.Px(60), Dpi.Px(18));
+            Controls.Add(lt);
+            txtTitle = new TextBox();
+            txtTitle.SetBounds(Dpi.Px(290), Dpi.Px(224), Dpi.Px(410), Dpi.Px(26));
+            txtTitle.TextChanged += delegate { if (!loading && !busy) CommitEntry(); };
+            Controls.Add(txtTitle);
+
+            Label lb = new Label();
+            lb.Text = "正文";
+            lb.SetBounds(Dpi.Px(230), Dpi.Px(258), Dpi.Px(60), Dpi.Px(18));
+            Controls.Add(lb);
+            txtBody = new TextBox();
+            txtBody.SetBounds(Dpi.Px(290), Dpi.Px(258), Dpi.Px(410), Dpi.Px(150));
+            txtBody.Multiline = true;
+            txtBody.ScrollBars = ScrollBars.Vertical;
+            txtBody.AcceptsReturn = true;
+            txtBody.WordWrap = true;
+            txtBody.TextChanged += delegate { if (!loading && !busy) CommitEntry(); };
+            Controls.Add(txtBody);
+
+            bENew = MkBtn("＋ 加话术", Dpi.Px(230), Dpi.Px(420), Dpi.Px(92));
+            bENew.Click += delegate { SafeInvoke(EntryNew); };
+            bEDel = MkBtn("删除", Dpi.Px(328), Dpi.Px(420), Dpi.Px(66));
+            bEDel.Click += delegate { SafeInvoke(EntryDel); };
+            bEUp = MkBtn("↑", Dpi.Px(400), Dpi.Px(420), Dpi.Px(40));
+            bEUp.Click += delegate { SafeInvoke(delegate { EntryMove(-1); }); };
+            bEDn = MkBtn("↓", Dpi.Px(444), Dpi.Px(420), Dpi.Px(40));
+            bEDn.Click += delegate { SafeInvoke(delegate { EntryMove(1); }); };
+
+            Button bSave = MkBtn("保存", Dpi.Px(470), Dpi.Px(470), Dpi.Px(110));
+            bSave.Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
+            bSave.Click += delegate { SafeInvoke(SaveAndClose); };
+            Button bCancel = MkBtn("取消", Dpi.Px(590), Dpi.Px(470), Dpi.Px(110));
+            bCancel.Click += delegate { Close(); };
+
+            ReloadGroups();
+            loading = false;
+
+            Shown += delegate { Skin.Apply(this); Skin.FrontOnce(this); };
+            FormClosing += delegate { SafeInvoke(CommitGroupRename); };
+        }
+
+        // 事件统一走这里：忙时直接退回，异常写日志，绝不让一次交互把整程序带崩
+        void SafeInvoke(Action a)
+        {
+            if (busy) return;
+            busy = true;
+            try { a(); }
+            catch (Exception ex) { Log(ex); }
+            finally { busy = false; }
+        }
+
+        static void Log(Exception ex)
+        {
+            try
+            {
+                string f = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "崩溃日志.log");
+                string line = DateTime.Now.ToString("MM-dd HH:mm:ss") + "  管理窗 "
+                    + ex.GetType().Name + ": " + ex.Message + "\r\n" + ex.StackTrace + "\r\n";
+                File.AppendAllText(f, line, Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        Button MkBtn(string text, int x, int y, int w)
+        {
+            Button b = new Button();
+            b.Text = text; b.SetBounds(x, y, w, Dpi.Px(30));
+            b.UseVisualStyleBackColor = false; b.BackColor = Skin.Chip;
+            Controls.Add(b); return b;
+        }
+
+        SnippetGroup CurGroup() { return curGroup >= 0 && curGroup < book.Groups.Count ? book.Groups[curGroup] : null; }
+        SnippetEntry CurEntry() { SnippetGroup g = CurGroup(); if (g == null || curEntry < 0 || curEntry >= g.Entries.Count) return null; return g.Entries[curEntry]; }
+
+        // 把编辑框内容写回当前条目；加载过程中或无选中条目时跳过，避免空引用和重入
+        void CommitEntry()
+        {
+            if (loading) return;
+            SnippetEntry e = CurEntry();
+            if (e == null) return;
+            e.Title = txtTitle.Text;
+            e.Body = txtBody.Text;
+        }
+
+        void ReloadGroups()
+        {
+            loading = true;
+            lstGroups.Items.Clear();
+            foreach (SnippetGroup g in book.Groups) lstGroups.Items.Add(g.Name);
+            if (lstGroups.Items.Count > 0) lstGroups.SelectedIndex = curGroup >= 0 ? Math.Min(curGroup, lstGroups.Items.Count - 1) : 0;
+            ReloadEntries();
+        }
+
+        void ReloadEntries()
+        {
+            loading = true;
+            lstEntries.Items.Clear();
+            SnippetGroup g = CurGroup();
+            if (g == null) { loading = false; LoadEditToControls(); return; }
+            foreach (SnippetEntry e in g.Entries) lstEntries.Items.Add(string.IsNullOrEmpty(e.Title) ? "（无标题）" : e.Title);
+            if (lstEntries.Items.Count > 0) lstEntries.SelectedIndex = curEntry >= 0 ? Math.Min(curEntry, lstEntries.Items.Count - 1) : 0;
+            LoadEditToControls();
+        }
+
+        void SelectGroup()
+        {
+            CommitEntry();
+            CommitGroupRename();
+            curGroup = lstGroups.SelectedIndex;
+            curEntry = -1;
+            ReloadEntries();
+        }
+
+        void SelectEntry()
+        {
+            CommitEntry();
+            curEntry = lstEntries.SelectedIndex;
+            LoadEditToControls();
+        }
+
+        void LoadEditToControls()
+        {
+            loading = true;
+            txtGroup.Text = CurGroup() != null ? CurGroup().Name : "";
+            SnippetEntry e = CurEntry();
+            txtTitle.Text = e != null ? e.Title : "";
+            txtBody.Text = e != null ? e.Body : "";
+            txtBody.Enabled = e != null;
+            txtTitle.Enabled = e != null;
+            loading = false;
+        }
+
+        void CommitGroupRename()
+        {
+            CommitEntry();
+            SnippetGroup g = CurGroup();
+            if (g == null) return;
+            string n = txtGroup.Text.Trim();
+            if (n.Length == 0) return;
+            g.Name = n;
+            int i = lstGroups.SelectedIndex;
+            if (i >= 0) lstGroups.Items[i] = n;
+        }
+
+        // ---------- 分类 ----------
+        void GroupNew()
+        {
+            CommitGroupRename();
+            SnippetGroup g = new SnippetGroup();
+            g.Name = "新分类 " + (book.Groups.Count + 1);
+            book.Groups.Add(g);
+            curGroup = book.Groups.Count - 1;
+            ReloadGroups();
+            txtGroup.Focus();
+            txtGroup.SelectAll();
+        }
+
+        void GroupDel()
+        {
+            SnippetGroup g = CurGroup();
+            if (g == null) return;
+            if (book.Groups.Count <= 1) { MessageBox.Show("至少保留一个分类。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+            if (g.Entries.Count > 0)
+            {
+                if (MessageBox.Show("「" + g.Name + "」里还有 " + g.Entries.Count + " 条话术，删除分类会一并删掉。确定？",
+                    "确认删除", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            }
+            book.Groups.RemoveAt(curGroup);
+            curGroup = Math.Min(curGroup, book.Groups.Count - 1);
+            ReloadGroups();
+        }
+
+        void GroupMove(int dir)
+        {
+            int j = curGroup + dir;
+            if (curGroup < 0 || j < 0 || j >= book.Groups.Count) return;
+            SnippetGroup tmp = book.Groups[curGroup];
+            book.Groups[curGroup] = book.Groups[j];
+            book.Groups[j] = tmp;
+            curGroup = j;
+            ReloadGroups();
+        }
+
+        // ---------- 条目 ----------
+        void EntryNew()
+        {
+            SnippetGroup g = CurGroup();
+            if (g == null) { MessageBox.Show("先新建一个分类。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+            SnippetEntry e = new SnippetEntry();
+            e.Title = "新话术 " + (g.Entries.Count + 1);
+            g.Entries.Add(e);
+            curEntry = g.Entries.Count - 1;
+            ReloadEntries();
+            txtTitle.Focus();
+            txtTitle.SelectAll();
+        }
+
+        void EntryDel()
+        {
+            SnippetGroup g = CurGroup();
+            SnippetEntry e = CurEntry();
+            if (g == null || e == null) return;
+            g.Entries.RemoveAt(curEntry);
+            curEntry = Math.Min(curEntry, g.Entries.Count - 1);
+            ReloadEntries();
+        }
+
+        void EntryMove(int dir)
+        {
+            SnippetGroup g = CurGroup();
+            int j = curEntry + dir;
+            if (g == null || curEntry < 0 || j < 0 || j >= g.Entries.Count) return;
+            SnippetEntry tmp = g.Entries[curEntry];
+            g.Entries[curEntry] = g.Entries[j];
+            g.Entries[j] = tmp;
+            curEntry = j;
+            ReloadEntries();
+        }
+
+        void SaveAndClose()
+        {
+            CommitGroupRename();
+            try { SnippetStore.Save(SnippetStore.FilePath(), book); }
+            catch (Exception ex) { MessageBox.Show("保存失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+    }
+
     public class ItemDialog : Form
     {
-        protected override void OnShown(EventArgs e) { base.OnShown(e); Skin.Apply(this); }
+        protected override void OnShown(EventArgs e) { base.OnShown(e); Skin.Apply(this); Skin.FrontOnce(this); }
 
         public Item Result;
 
@@ -3992,7 +4744,7 @@ namespace QuickPanel
         static readonly string[] ActionTypes = new string[] {
             "发送快捷键", "打开网址", "执行命令", "粘贴文字", "Quicker 动作",
             "截图取字（OCR）", "插入时间戳", "Base64 编/解码", "URL 编/解码",
-            "文件哈希", "窗口置顶开关", "图片压缩", "截图转表格"
+            "文件哈希", "窗口置顶开关", "图片压缩", "截图转表格", "常用话术"
         };
 
         public ItemDialog(bool asApp, Item src)
@@ -4006,6 +4758,7 @@ namespace QuickPanel
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
+            TopMost = false;
             AutoScaleMode = AutoScaleMode.None;
             Font = new Font("Microsoft YaHei UI", 9f);
             ClientSize = new Size(Dpi.Px(480), Dpi.Px(396));
@@ -4207,6 +4960,7 @@ namespace QuickPanel
                 else if (it.Type == "topmost") idx = 10;
                 else if (it.Type == "imgzip") idx = 11;
                 else if (it.Type == "ocrt") idx = 12;
+                else if (it.Type == "snippets") idx = 13;
                 cmbType.SelectedIndex = idx;
                 if (it.Type == "keys")
                 {
@@ -4389,6 +5143,7 @@ namespace QuickPanel
                 case "topmost": return 10;
                 case "imgzip": return 11;
                 case "ocrt": return 12;
+                case "snippets": return 13;
             }
             return 0;   // keys
         }
@@ -4475,6 +5230,7 @@ namespace QuickPanel
                 case 10: return "topmost";
                 case 11: return "imgzip";
                 case 12: return "ocrt";
+                case 13: return "snippets";
             }
             return "keys";
         }
@@ -4486,8 +5242,8 @@ namespace QuickPanel
 
             keyBox.Visible = (t == "keys");
             btnKeyFill.Visible = (t == "keys");
-            // 截图取字、截图转表格和置顶开关不需要填任何东西
-            txtContent.Visible = (t != "keys" && t != "ocr" && t != "ocrt" && t != "topmost");
+            // 截图取字、截图转表格、置顶开关、常用话术不需要填任何东西
+            txtContent.Visible = (t != "keys" && t != "ocr" && t != "ocrt" && t != "topmost" && t != "snippets");
             lblKeyHint.Visible = (t == "keys");
             lblQuickerState.Visible = (t == "quicker");
 
@@ -4556,6 +5312,10 @@ namespace QuickPanel
                     lblQuickerState.ForeColor = Color.FromArgb(190, 80, 60);
                 }
             }
+            else if (t == "snippets")
+            {
+                lblHint.Text = "点一下弹出常用话术窗口，按分类挑一条复制粘贴；话术在「设置 → 管理常用话术」里维护";
+            }
         }
 
         void OkClick(object sender, EventArgs e)
@@ -4572,8 +5332,8 @@ namespace QuickPanel
                 MessageBox.Show("请填一个名称，圆盘上要显示它。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            // 截图取字、置顶开关、时间戳（留空用默认格式）这三类不需要填内容
-            bool noContent = (type == "ocr" || type == "ocrt" || type == "topmost" || type == "stamp");
+            // 截图取字、置顶开关、时间戳、常用话术不需要填内容
+            bool noContent = (type == "ocr" || type == "ocrt" || type == "topmost" || type == "stamp" || type == "snippets");
             if (target.Length == 0 && !noContent)
             {
                 MessageBox.Show(appMode ? "请选择或填写程序路径。" : "请填写动作内容。", "提示",
@@ -4625,7 +5385,7 @@ namespace QuickPanel
     // ========================= 添加 / 编辑一个面板 =========================
     public class ProfileDialog : Form
     {
-        protected override void OnShown(EventArgs e) { base.OnShown(e); Skin.Apply(this); }
+        protected override void OnShown(EventArgs e) { base.OnShown(e); Skin.Apply(this); Skin.FrontOnce(this); }
         public string ProfileName;
         public List<string> ProcessNames;
 
@@ -4640,6 +5400,7 @@ namespace QuickPanel
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
+            TopMost = false;
             AutoScaleMode = AutoScaleMode.None;
             Font = new Font("Microsoft YaHei UI", 9f);
             ClientSize = new Size(Dpi.Px(480), Dpi.Px(250));
@@ -5014,6 +5775,7 @@ namespace QuickPanel
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
+            TopMost = false;
             AutoScaleMode = AutoScaleMode.None;
             BackColor = Neon.BgOuter;
             ClientSize = new Size(Dpi.Px(500), Dpi.Px(578));
@@ -5049,6 +5811,7 @@ namespace QuickPanel
         {
             base.OnShown(e);
             Skin.Apply(this);
+            Skin.FrontOnce(this);
             wheel.Focus();
         }
     }
@@ -5056,20 +5819,23 @@ namespace QuickPanel
     // ========================= 设置窗口 =========================
     public class SettingsForm : Form
     {
-        protected override void OnShown(EventArgs e) { base.OnShown(e); Skin.Apply(this); }
+        protected override void OnShown(EventArgs e) { base.OnShown(e); Skin.Apply(this); Skin.FrontOnce(this); }
         LauncherApp app;
         ListBox lstProfiles;
         TextBox txtName, txtProc;
         ListView lvItems;
-        KeyBox keyBox;
-        CheckBox chkAuto;
         Button btnGrabProc;
         Button bCopy, bPaste;
-        ComboBox cmbLabel;
-        ComboBox cmbMouse;
         int curProfile = -1;
         bool loading;
         string snapshot = "";   // 刚打开设置窗时的配置快照，用来判断有没有没保存的改动
+
+        // 次级设置（收进「⚙ 设置」弹层，确定后才写回 Cfg）。存值不存控件，避免弹层释放后引用失效。
+        string optHotkey = null;
+        bool optAuto = false;
+        int optMouse = -1;
+        int optLabel = -1;
+        bool optLoaded;
 
         public SettingsForm(LauncherApp a)
         {
@@ -5079,132 +5845,86 @@ namespace QuickPanel
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
+            ShowInTaskbar = false;
+            TopMost = false;
             Font = new Font("Microsoft YaHei UI", 9f);
             AutoScaleMode = AutoScaleMode.None;
-            BackColor = Color.FromArgb(248, 249, 251);
-            ClientSize = new Size(Dpi.Px(940), Dpi.Px(660));
+            BackColor = Skin.Win;
+            ClientSize = new Size(Dpi.Px(920), Dpi.Px(600));
             loading = true;
 
-            // ---------- 顶部 ----------
-            Label l0 = new Label();
-            l0.Text = "呼出快捷键";
-            l0.SetBounds(Dpi.Px(20), Dpi.Px(22), Dpi.Px(76), Dpi.Px(24));
-            Controls.Add(l0);
+            // ---------- 顶栏：标题 + 次级按钮 ----------
+            Label lTitle = new Label();
+            lTitle.Text = "面板与动作";
+            lTitle.SetBounds(Dpi.Px(20), Dpi.Px(16), Dpi.Px(200), Dpi.Px(24));
+            lTitle.Font = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold);
+            Controls.Add(lTitle);
 
-            keyBox = new KeyBox();
-            keyBox.SetBounds(Dpi.Px(100), Dpi.Px(18), Dpi.Px(220), Dpi.Px(30));
-            keyBox.Value = app.Cfg.Hotkey;
-            keyBox.ShowValue();
-            Controls.Add(keyBox);
-
-            chkAuto = new CheckBox();
-            chkAuto.Text = "开机自动启动";
-            chkAuto.SetBounds(Dpi.Px(340), Dpi.Px(22), Dpi.Px(150), Dpi.Px(24));
-            chkAuto.Checked = app.Cfg.StartWithWindows;
-            Controls.Add(chkAuto);
-
-            Label lTip = new Label();
-            lTip.Text = "改完点右下角「保存并关闭」，快捷键立即生效。";
-            lTip.SetBounds(Dpi.Px(500), Dpi.Px(24), Dpi.Px(420), Dpi.Px(20));
-            lTip.ForeColor = Color.FromArgb(110, 116, 130);
-            lTip.Font = new Font("Microsoft YaHei UI", 8f);
-            Controls.Add(lTip);
+            Button bSnippets = MkBtn("💬 常用话术", Dpi.Px(676), Dpi.Px(14), Dpi.Px(120), Dpi.Px(32));
+            bSnippets.Click += delegate { OpenSnippetManager(); };
+            Button bSettings = MkBtn("⚙ 设置", Dpi.Px(804), Dpi.Px(14), Dpi.Px(96), Dpi.Px(32));
+            bSettings.Click += delegate { OpenOptions(); };
 
             // ---------- 左：面板列表 ----------
-            Label l1 = new Label();
-            l1.Text = "面板（按窗口自动切换）";
-            l1.SetBounds(Dpi.Px(20), Dpi.Px(66), Dpi.Px(280), Dpi.Px(20));
-            Controls.Add(l1);
+            Label lProf = new Label();
+            lProf.Text = "面板（按窗口切换）";
+            lProf.SetBounds(Dpi.Px(20), Dpi.Px(36), Dpi.Px(260), Dpi.Px(16));
+            lProf.ForeColor = Skin.TextSub;
+            lProf.Font = new Font("Microsoft YaHei UI", 8f);
+            Controls.Add(lProf);
 
             lstProfiles = new ListBox();
-            lstProfiles.SetBounds(Dpi.Px(20), Dpi.Px(88), Dpi.Px(280), Dpi.Px(410));
+            lstProfiles.SetBounds(Dpi.Px(20), Dpi.Px(56), Dpi.Px(260), Dpi.Px(450));
             lstProfiles.IntegralHeight = false;
             lstProfiles.SelectedIndexChanged += ProfileSelected;
             Controls.Add(lstProfiles);
 
-            Button bNew = MkBtn("新建面板", Dpi.Px(20), Dpi.Px(506), Dpi.Px(88));
+            Button bNew = MkBtn("新建面板", Dpi.Px(20), Dpi.Px(516), Dpi.Px(84));
             bNew.Click += delegate { NewProfile(); };
-            Button bDel = MkBtn("删除", Dpi.Px(112), Dpi.Px(506), Dpi.Px(66));
+            Button bDel = MkBtn("删除", Dpi.Px(110), Dpi.Px(516), Dpi.Px(60));
             bDel.Click += delegate { DelProfile(); };
-            Button bUp = MkBtn("↑", Dpi.Px(182), Dpi.Px(506), Dpi.Px(46));
+            Button bUp = MkBtn("↑", Dpi.Px(176), Dpi.Px(516), Dpi.Px(40));
             bUp.Click += delegate { MoveProfile(-1); };
-            Button bDn = MkBtn("↓", Dpi.Px(232), Dpi.Px(506), Dpi.Px(46));
+            Button bDn = MkBtn("↓", Dpi.Px(220), Dpi.Px(516), Dpi.Px(40));
             bDn.Click += delegate { MoveProfile(1); };
 
-            Label l2 = new Label();
-            l2.Text = "顺序＝匹配优先级，上面的先匹配";
-            l2.SetBounds(Dpi.Px(20), Dpi.Px(544), Dpi.Px(280), Dpi.Px(18));
-            l2.ForeColor = Color.FromArgb(110, 116, 130);
-            l2.Font = new Font("Microsoft YaHei UI", 8f);
-            Controls.Add(l2);
-
-            Label lQ = new Label();
-            lQ.Text = QuickerBridge.Installed ? "✔ 已接入 Quicker（可添加 Quicker 动作）" : "Quicker 未安装，Quicker 动作不可用";
-            lQ.SetBounds(Dpi.Px(20), Dpi.Px(570), Dpi.Px(300), Dpi.Px(18));
-            lQ.ForeColor = QuickerBridge.Installed ? Color.FromArgb(30, 130, 70) : Color.FromArgb(150, 150, 150);
-            lQ.Font = new Font("Microsoft YaHei UI", 8f);
-            Controls.Add(lQ);
-
-            // ---------- 鼠标呼出 ----------
-            Label lMouse = new Label();
-            lMouse.Text = "鼠标呼出：";
-            lMouse.SetBounds(Dpi.Px(20), Dpi.Px(600), Dpi.Px(80), Dpi.Px(22));
-            Controls.Add(lMouse);
-
-            cmbMouse = new ComboBox();
-            cmbMouse.DropDownStyle = ComboBoxStyle.DropDownList;
-            cmbMouse.SetBounds(Dpi.Px(100), Dpi.Px(596), Dpi.Px(200), Dpi.Px(26));
-            cmbMouse.Items.Add(MouseGesture.NameOf(0));
-            cmbMouse.Items.Add(MouseGesture.NameOf(1));
-            cmbMouse.Items.Add(MouseGesture.NameOf(2));
-            cmbMouse.SelectedIndex = app.Cfg.MouseGesture == 1 ? 1 : (app.Cfg.MouseGesture == 2 ? 2 : 0);
-            Controls.Add(cmbMouse);
-
-            Label lMouseTip = new Label();
-            lMouseTip.Text = "按住拖动十来个像素才出圆盘，单点右键不受影响；松手落在哪个图标上就执行哪个。";
-            lMouseTip.SetBounds(Dpi.Px(20), Dpi.Px(626), Dpi.Px(292), Dpi.Px(30));
-            lMouseTip.ForeColor = Color.FromArgb(110, 116, 130);
-            lMouseTip.Font = new Font("Microsoft YaHei UI", 8f);
-            Controls.Add(lMouseTip);
-
             // ---------- 右：面板详情 ----------
-            Label l3 = new Label();
-            l3.Text = "面板名称";
-            l3.SetBounds(Dpi.Px(320), Dpi.Px(66), Dpi.Px(100), Dpi.Px(18));
-            Controls.Add(l3);
+            Label lName = new Label();
+            lName.Text = "面板名称";
+            lName.SetBounds(Dpi.Px(310), Dpi.Px(36), Dpi.Px(180), Dpi.Px(16));
+            lName.ForeColor = Skin.TextSub;
+            lName.Font = new Font("Microsoft YaHei UI", 8f);
+            Controls.Add(lName);
 
             txtName = new TextBox();
-            txtName.SetBounds(Dpi.Px(320), Dpi.Px(86), Dpi.Px(180), Dpi.Px(26));
+            txtName.SetBounds(Dpi.Px(310), Dpi.Px(56), Dpi.Px(180), Dpi.Px(26));
             Controls.Add(txtName);
 
-            Label l4 = new Label();
-            l4.Text = "匹配的程序（进程名，逗号分隔，留空＝通用）";
-            l4.SetBounds(Dpi.Px(514), Dpi.Px(66), Dpi.Px(320), Dpi.Px(18));
-            Controls.Add(l4);
+            Label lProc = new Label();
+            lProc.Text = "匹配程序（逗号分隔，留空＝通用）";
+            lProc.SetBounds(Dpi.Px(500), Dpi.Px(36), Dpi.Px(236), Dpi.Px(16));
+            lProc.ForeColor = Skin.TextSub;
+            lProc.Font = new Font("Microsoft YaHei UI", 8f);
+            Controls.Add(lProc);
 
             txtProc = new TextBox();
-            txtProc.SetBounds(Dpi.Px(514), Dpi.Px(86), Dpi.Px(252), Dpi.Px(26));
+            txtProc.SetBounds(Dpi.Px(500), Dpi.Px(56), Dpi.Px(236), Dpi.Px(26));
             Controls.Add(txtProc);
 
-            btnGrabProc = MkBtn("抓取当前窗口", Dpi.Px(772), Dpi.Px(85), Dpi.Px(148), Dpi.Px(28));
+            btnGrabProc = MkBtn("抓取当前窗口", Dpi.Px(746), Dpi.Px(55), Dpi.Px(154), Dpi.Px(28));
             btnGrabProc.Click += delegate { GrabProcess(); };
 
-            Label l5 = new Label();
-            l5.Text = "这个面板里的按钮（圆盘共 16 个格位：外圈 1-8、内圈 9-16，按数字键可直接触发）";
-            l5.SetBounds(Dpi.Px(320), Dpi.Px(124), Dpi.Px(600), Dpi.Px(18));
-            Controls.Add(l5);
-
             lvItems = new NeonListView();
-            lvItems.SetBounds(Dpi.Px(320), Dpi.Px(146), Dpi.Px(600), Dpi.Px(286));
+            lvItems.SetBounds(Dpi.Px(310), Dpi.Px(96), Dpi.Px(590), Dpi.Px(330));
             lvItems.View = View.Details;
             lvItems.FullRowSelect = true;
             lvItems.MultiSelect = false;
             lvItems.HideSelection = false;
             lvItems.GridLines = false;
             lvItems.Columns.Add("图标", Dpi.Px(50), HorizontalAlignment.Left);
-            lvItems.Columns.Add("名称", Dpi.Px(150), HorizontalAlignment.Left);
-            lvItems.Columns.Add("类型", Dpi.Px(72), HorizontalAlignment.Left);
-            lvItems.Columns.Add("内容", Dpi.Px(320), HorizontalAlignment.Left);
+            lvItems.Columns.Add("名称", Dpi.Px(160), HorizontalAlignment.Left);
+            lvItems.Columns.Add("类型", Dpi.Px(80), HorizontalAlignment.Left);
+            lvItems.Columns.Add("内容", Dpi.Px(280), HorizontalAlignment.Left);
             lvItems.DoubleClick += delegate { EditItem(); };
 
             // 右键菜单 + Ctrl+C / Ctrl+V：在面板之间搬动作就靠这个
@@ -5212,9 +5932,9 @@ namespace QuickPanel
             itemMenu.Font = new Font("Microsoft YaHei UI", 9f);
             ToolStripMenuItem miEdit = new ToolStripMenuItem("编辑");
             miEdit.Click += delegate { EditItem(); };
-            ToolStripMenuItem miCopy = new ToolStripMenuItem("复制（Ctrl+C）");
+            ToolStripMenuItem miCopy = new ToolStripMenuItem("复制");
             miCopy.Click += delegate { CopyItem(null, EventArgs.Empty); };
-            ToolStripMenuItem miPaste = new ToolStripMenuItem("粘贴到这里（Ctrl+V）");
+            ToolStripMenuItem miPaste = new ToolStripMenuItem("粘贴");
             miPaste.Click += delegate { PasteItem(null, EventArgs.Empty); };
             ToolStripMenuItem miDel = new ToolStripMenuItem("删除");
             miDel.Click += delegate { DelItem(); };
@@ -5231,75 +5951,38 @@ namespace QuickPanel
             };
             Controls.Add(lvItems);
 
-            Button bAddApp = MkBtn("＋ 加应用", Dpi.Px(320), Dpi.Px(440), Dpi.Px(92), Dpi.Px(34));
-            bAddApp.BackColor = Color.FromArgb(223, 234, 255);
+            Button bAddApp = MkBtn("＋ 加应用", Dpi.Px(310), Dpi.Px(438), Dpi.Px(92), Dpi.Px(34));
             bAddApp.Click += delegate { AddItem(true); };
 
-            Button bAddAct = MkBtn("＋ 加动作", Dpi.Px(418), Dpi.Px(440), Dpi.Px(92), Dpi.Px(34));
-            bAddAct.BackColor = Color.FromArgb(223, 234, 255);
+            Button bAddAct = MkBtn("＋ 加动作", Dpi.Px(408), Dpi.Px(438), Dpi.Px(92), Dpi.Px(34));
             bAddAct.Click += delegate { AddItem(false); };
 
-            Button bEdit = MkBtn("编辑", Dpi.Px(516), Dpi.Px(440), Dpi.Px(56), Dpi.Px(34));
+            Button bEdit = MkBtn("编辑", Dpi.Px(506), Dpi.Px(438), Dpi.Px(56), Dpi.Px(34));
             bEdit.Click += delegate { EditItem(); };
-            Button bDelItem = MkBtn("删除", Dpi.Px(578), Dpi.Px(440), Dpi.Px(56), Dpi.Px(34));
+            Button bDelItem = MkBtn("删除", Dpi.Px(568), Dpi.Px(438), Dpi.Px(56), Dpi.Px(34));
             bDelItem.Click += delegate { DelItem(); };
-            Button bUpItem = MkBtn("↑", Dpi.Px(640), Dpi.Px(440), Dpi.Px(38), Dpi.Px(34));
+            Button bUpItem = MkBtn("↑", Dpi.Px(630), Dpi.Px(438), Dpi.Px(38), Dpi.Px(34));
             bUpItem.Click += delegate { MoveItem(-1); };
-            Button bDnItem = MkBtn("↓", Dpi.Px(684), Dpi.Px(440), Dpi.Px(38), Dpi.Px(34));
+            Button bDnItem = MkBtn("↓", Dpi.Px(672), Dpi.Px(438), Dpi.Px(38), Dpi.Px(34));
             bDnItem.Click += delegate { MoveItem(1); };
-            bCopy = MkBtn("复制", Dpi.Px(728), Dpi.Px(440), Dpi.Px(56), Dpi.Px(34));
+            bCopy = MkBtn("复制", Dpi.Px(716), Dpi.Px(438), Dpi.Px(56), Dpi.Px(34));
             bCopy.Click += CopyItem;
-            bPaste = MkBtn("粘贴", Dpi.Px(790), Dpi.Px(440), Dpi.Px(56), Dpi.Px(34));
+            bPaste = MkBtn("粘贴", Dpi.Px(778), Dpi.Px(438), Dpi.Px(56), Dpi.Px(34));
             bPaste.Click += PasteItem;
-            Button bClear = MkBtn("清空", Dpi.Px(852), Dpi.Px(440), Dpi.Px(68), Dpi.Px(34));
+            Button bClear = MkBtn("清空", Dpi.Px(840), Dpi.Px(438), Dpi.Px(60), Dpi.Px(34));
             bClear.Click += delegate { ClearItems(); };
 
-            Button bLayout = MkBtn("◎ 圆盘布局：拖动图标摆放位置", Dpi.Px(320), Dpi.Px(478), Dpi.Px(600), Dpi.Px(38));
-            bLayout.BackColor = Color.FromArgb(209, 222, 255);
+            Button bLayout = MkBtn("◎ 圆盘布局", Dpi.Px(310), Dpi.Px(480), Dpi.Px(590), Dpi.Px(36));
             bLayout.Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
             bLayout.Click += delegate { EditLayout(); };
 
-            Label l6 = new Label();
-            l6.Text = "「应用」＝点一下打开程序/文件夹；「动作」＝发快捷键、开网址、跑命令、粘文字、调用 Quicker 动作。";
-            l6.SetBounds(Dpi.Px(320), Dpi.Px(520), Dpi.Px(600), Dpi.Px(18));
-            l6.ForeColor = Color.FromArgb(110, 116, 130);
-            l6.Font = new Font("Microsoft YaHei UI", 8f);
-            Controls.Add(l6);
-
             // ---------- 底部 ----------
-            Button bSave = MkBtn("保存并关闭", Dpi.Px(600), Dpi.Px(552), Dpi.Px(150), Dpi.Px(40));
-            bSave.BackColor = Color.FromArgb(203, 222, 255);
+            Button bSave = MkBtn("保存并关闭", Dpi.Px(600), Dpi.Px(536), Dpi.Px(150), Dpi.Px(40));
             bSave.Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
             bSave.Click += delegate { SaveAll(); };
 
-            Button bClose = MkBtn("关闭", Dpi.Px(760), Dpi.Px(552), Dpi.Px(160), Dpi.Px(40));
+            Button bClose = MkBtn("关闭", Dpi.Px(760), Dpi.Px(536), Dpi.Px(140), Dpi.Px(40));
             bClose.Click += delegate { CloseWithCheck(); };
-
-            Button bJson = MkBtn("高级：直接编辑 config.json", Dpi.Px(320), Dpi.Px(600), Dpi.Px(200), Dpi.Px(26));
-            bJson.FlatStyle = FlatStyle.Flat;
-            bJson.Font = new Font("Microsoft YaHei UI", 8f);
-            bJson.Click += delegate { app.OpenConfigFile(); };
-
-            // 圆盘上名称怎么显示（嫌名字挡图标就选"不显示"）
-            Label lLbl = new Label();
-            lLbl.Text = "圆盘上的名称：";
-            lLbl.SetBounds(Dpi.Px(548), Dpi.Px(602), Dpi.Px(112), Dpi.Px(22));
-            Controls.Add(lLbl);
-
-            cmbLabel = new ComboBox();
-            cmbLabel.DropDownStyle = ComboBoxStyle.DropDownList;
-            cmbLabel.SetBounds(Dpi.Px(660), Dpi.Px(598), Dpi.Px(180), Dpi.Px(26));
-            cmbLabel.Items.Add("选中时高亮整个格子");
-            cmbLabel.Items.Add("一直显示名称");
-            cmbLabel.SelectedIndex = app.Cfg.LabelMode == 0 ? 1 : 0;
-            Controls.Add(cmbLabel);
-
-            Label lLblTip = new Label();
-            lLblTip.Text = "默认不写字：鼠标压到哪一格，那一整块扇形窗格就亮起来，图标放得最大；也可以改成一直显示名称。";
-            lLblTip.SetBounds(Dpi.Px(320), Dpi.Px(628), Dpi.Px(600), Dpi.Px(18));
-            lLblTip.ForeColor = Color.FromArgb(110, 116, 130);
-            lLblTip.Font = new Font("Microsoft YaHei UI", 8f);
-            Controls.Add(lLblTip);
 
             LoadProfileList(0);
             loading = false;
@@ -5317,7 +6000,7 @@ namespace QuickPanel
             b.Text = text;
             b.SetBounds(x, y, w, h);
             b.UseVisualStyleBackColor = false;
-            b.BackColor = Color.FromArgb(238, 240, 244);
+            b.BackColor = Skin.Chip;
             Controls.Add(b);
             return b;
         }
@@ -5717,26 +6400,150 @@ namespace QuickPanel
         }
 
         void SaveAll()
-        {            CommitHeader();
+        {
+            CommitHeader();
 
-            string hk = keyBox.Value.Trim();
+            // 次级设置若用户在弹层里改过，先提交回 Cfg
+            CommitOptions();
+
+            string hk = app.Cfg.Hotkey.Trim();
             if (hk.Length == 0)
             {
-                MessageBox.Show("请先设置呼出快捷键。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("请先在「⚙ 设置」里设置呼出快捷键。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             uint m, v; string can;
             if (!Hotkey.Parse(hk, out m, out v, out can))
             {
-                MessageBox.Show("快捷键格式不对，请点框子重新按一次。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("快捷键格式不对，请在「⚙ 设置」里重新按一次。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-
             app.Cfg.Hotkey = can;
-            app.Cfg.StartWithWindows = chkAuto.Checked;
-            app.Cfg.LabelMode = cmbLabel.SelectedIndex == 1 ? 0 : 1;
-            app.Cfg.MouseGesture = cmbMouse.SelectedIndex;
             if (app.ApplyConfig(true)) Close();
+        }
+
+        // 把弹层里的次级项写回 Cfg（未打开过弹层时保持原值）
+        void CommitOptions()
+        {
+            if (!optLoaded) return;
+            app.Cfg.Hotkey = optHotkey;
+            app.Cfg.StartWithWindows = optAuto;
+            app.Cfg.MouseGesture = optMouse;
+            app.Cfg.LabelMode = optLabel == 1 ? 0 : 1;
+        }
+
+        // ---------- 次级设置弹层 ----------
+        void OpenOptions()
+        {
+            using (OptionsForm d = new OptionsForm(app.Cfg))
+            {
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                // 确认后只把值拷出来，不持有弹层控件
+                optHotkey = d.KeyBox.Value.Trim();
+                optAuto = d.ChkAuto.Checked;
+                optMouse = d.CmbMouse.SelectedIndex;
+                optLabel = d.CmbLabel.SelectedIndex;
+                optLoaded = true;
+            }
+        }
+
+        // ---------- 常用话术管理 ----------
+        void OpenSnippetManager()
+        {
+            using (SnippetManageForm d = new SnippetManageForm())
+            {
+                d.ShowDialog(this);
+            }
+        }
+    }
+
+    // ========================= 次级设置弹层 =========================
+    public class OptionsForm : Form
+    {
+        protected override void OnShown(EventArgs e) { base.OnShown(e); Skin.Apply(this); Skin.FrontOnce(this); }
+        public KeyBox KeyBox;
+        public CheckBox ChkAuto;
+        public ComboBox CmbMouse, CmbLabel;
+
+        public OptionsForm(Config cfg)
+        {
+            Text = "设置";
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            StartPosition = FormStartPosition.CenterParent;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            TopMost = false;
+            AutoScaleMode = AutoScaleMode.None;
+            Font = new Font("Microsoft YaHei UI", 9f);
+            ClientSize = new Size(Dpi.Px(420), Dpi.Px(320));
+
+            int x = Dpi.Px(24), w = Dpi.Px(372);
+
+            // 呼出快捷键
+            Label l0 = new Label();
+            l0.Text = "呼出快捷键";
+            l0.SetBounds(x, Dpi.Px(24), w, Dpi.Px(18));
+            Controls.Add(l0);
+            KeyBox = new KeyBox();
+            KeyBox.SetBounds(x, Dpi.Px(46), Dpi.Px(220), Dpi.Px(30));
+            KeyBox.Value = cfg.Hotkey;
+            KeyBox.ShowValue();
+            Controls.Add(KeyBox);
+
+            // 开机自启
+            ChkAuto = new CheckBox();
+            ChkAuto.Text = "开机自动启动";
+            ChkAuto.SetBounds(x, Dpi.Px(96), w, Dpi.Px(24));
+            ChkAuto.Checked = cfg.StartWithWindows;
+            Controls.Add(ChkAuto);
+
+            // 鼠标呼出
+            Label l1 = new Label();
+            l1.Text = "鼠标呼出方式";
+            l1.SetBounds(x, Dpi.Px(138), w, Dpi.Px(18));
+            Controls.Add(l1);
+            CmbMouse = new ComboBox();
+            CmbMouse.DropDownStyle = ComboBoxStyle.DropDownList;
+            CmbMouse.SetBounds(x, Dpi.Px(160), Dpi.Px(260), Dpi.Px(26));
+            CmbMouse.Items.Add(MouseGesture.NameOf(0));
+            CmbMouse.Items.Add(MouseGesture.NameOf(1));
+            CmbMouse.Items.Add(MouseGesture.NameOf(2));
+            CmbMouse.SelectedIndex = cfg.MouseGesture == 1 ? 1 : (cfg.MouseGesture == 2 ? 2 : 0);
+            Controls.Add(CmbMouse);
+
+            // 名称显示
+            Label l2 = new Label();
+            l2.Text = "圆盘名称显示";
+            l2.SetBounds(x, Dpi.Px(204), w, Dpi.Px(18));
+            Controls.Add(l2);
+            CmbLabel = new ComboBox();
+            CmbLabel.DropDownStyle = ComboBoxStyle.DropDownList;
+            CmbLabel.SetBounds(x, Dpi.Px(226), Dpi.Px(260), Dpi.Px(26));
+            CmbLabel.Items.Add("选中时高亮格子");
+            CmbLabel.Items.Add("一直显示名称");
+            CmbLabel.SelectedIndex = cfg.LabelMode == 0 ? 1 : 0;
+            Controls.Add(CmbLabel);
+
+            Button bJson = new Button();
+            bJson.Text = "直接编辑 config.json";
+            bJson.FlatStyle = FlatStyle.Flat;
+            bJson.Font = new Font("Microsoft YaHei UI", 8f);
+            bJson.SetBounds(x, Dpi.Px(266), Dpi.Px(180), Dpi.Px(26));
+            bJson.Click += delegate { LauncherApp.Current.OpenConfigFile(); };
+            Controls.Add(bJson);
+
+            Button ok = new Button();
+            ok.Text = "确定";
+            ok.SetBounds(x + Dpi.Px(190), Dpi.Px(278), Dpi.Px(96), Dpi.Px(32));
+            ok.Click += delegate { DialogResult = DialogResult.OK; Close(); };
+            Controls.Add(ok);
+            Button cancel = new Button();
+            cancel.Text = "取消";
+            cancel.SetBounds(x + Dpi.Px(294), Dpi.Px(278), Dpi.Px(96), Dpi.Px(32));
+            cancel.DialogResult = DialogResult.Cancel;
+            Controls.Add(cancel);
+            CancelButton = cancel;
         }
     }
 
@@ -5766,6 +6573,8 @@ namespace QuickPanel
         bool settingsOpen;
         RadialPanel gestPanel;      // 鼠标呼出时开的那个圆盘
         bool gestActive = false;    // 鼠标呼出的圆盘是否还等着松手
+        public static bool ModalOpen = false;     // 话术弹窗等模态窗是否开着
+        public static SnippetForm ActiveSnippet;  // 当前开着的话术弹窗，兜底用它复位 ModalOpen
 
         public LauncherApp(string[] args)
         {
@@ -6104,6 +6913,15 @@ namespace QuickPanel
 
         void OpenPanelCore(bool byGesture, Point at)
         {
+            // 设置窗或话术/管理等模态弹窗开着时，不再叠加新圆盘，避免多层窗口堆叠造成卡顿
+            if (settingsOpen) { if (byGesture) gestActive = false; return; }
+            if (LauncherApp.ModalOpen)
+            {
+                // 兜底：话术窗若已不可见（被关/异常/失焦自动关），复位 ModalOpen，别让圆盘永久呼不出来
+                SnippetForm sf = LauncherApp.ActiveSnippet;
+                if (sf == null || !sf.Visible) { LauncherApp.ActiveSnippet = null; LauncherApp.ModalOpen = false; }
+                else { if (byGesture) gestActive = false; return; }
+            }
             if (panel != null && panel.Visible) { panel.HidePanel(); if (byGesture) { gestActive = false; } return; }
 
             // 设置窗没开着就顺手把磁盘上的配置读一遍：免得内存里留着旧数据，呼出却对不上
@@ -6553,11 +7371,35 @@ namespace QuickPanel
                 return;
             }
 
+            // 全局异常兜底：没被局部捕获的异常写进日志，不让程序直接闪退
+            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs ue)
+            {
+                try { CrashLog(ue.ExceptionObject as Exception); } catch { }
+            };
+            Application.ThreadException += delegate(object s, System.Threading.ThreadExceptionEventArgs te)
+            {
+                try { CrashLog(te.Exception); } catch { }
+            };
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+
             Dpi.Init();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new LauncherApp(args));
             GC.KeepAlive(mutex);
+        }
+
+        static void CrashLog(Exception ex)
+        {
+            try
+            {
+                string f = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "崩溃日志.log");
+                string line = DateTime.Now.ToString("MM-dd HH:mm:ss") + "  "
+                    + (ex == null ? "(未知异常)" : ex.GetType().Name + ": " + ex.Message + "\r\n" + ex.StackTrace)
+                    + "\r\n";
+                File.AppendAllText(f, line, Encoding.UTF8);
+            }
+            catch { }
         }
     }
 }

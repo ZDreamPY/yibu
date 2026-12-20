@@ -33,7 +33,8 @@
         { "icon": "📋", "label": "复制", "type": "keys", "target": "Ctrl+C", "slot": 0 },
         { "icon": "📌", "label": "粘贴", "type": "keys", "target": "Ctrl+V", "slot": 1 },
         { "icon": "✂️", "label": "剪切", "type": "keys", "target": "Ctrl+X", "slot": 2 },
-        { "icon": "🖥️", "label": "显示桌面", "type": "keys", "target": "Win+D", "slot": 8 }
+        { "icon": "🖥️", "label": "显示桌面", "type": "keys", "target": "Win+D", "slot": 8 },
+        { "icon": "💬", "label": "常用话术", "type": "snippets", "target": "", "slot": 9 }
       ]
     }
   ]

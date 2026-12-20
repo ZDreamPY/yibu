@@ -47,7 +47,28 @@
 | `url` | 用默认浏览器打开网址 | `https://example.com` |
 | `cmd` | 静默执行一条命令（不弹黑窗） | `explorer.exe shell:RecycleBinFolder` |
 | `text` | 把一段文字粘贴到当前窗口 | 要粘贴的原文 |
+| `snippets` | 弹出「常用话术」窗口，按分类挑一条复制粘贴 | 留空；话术在设置窗「管理常用话术」里维护 |
 | `quicker` | 调用 Quicker 动作（需装 Quicker） | 动作 ID / 动作名称 / 动作库链接 |
+
+## 常用话术（snippets.json）
+
+话术独立存在程序同目录的 `snippets.json`，不和圆盘配置混在一起。用到弹窗时才读，关掉即释放，不驻留、不建数据库。结构：
+
+```jsonc
+{
+  "groups": [
+    {
+      "name": "售前咨询",
+      "entries": [
+        { "title": "发货时间", "body": "亲，下单后 48 小时内安排发货……" }
+      ]
+    }
+  ]
+}
+```
+
+- 圆盘上放一个 `type: "snippets"` 的入口格子即可；点进去按顶部标签页分类，单击一条就复制并粘回原窗口。
+- 增删改分类和话术在「设置 → 💬 管理常用话术」里操作，保存后写入 `snippets.json`。
 
 ## slot 与圆盘几何
 
@@ -74,4 +95,7 @@
 
 // 粘贴一段固定文字
 { "icon": "✍️", "label": "签名", "type": "text", "target": "—— 此致\n敬礼" }
+
+// 常用话术入口（弹窗按分类挑话术）
+{ "icon": "💬", "label": "常用话术", "type": "snippets", "target": "" }
 ```
