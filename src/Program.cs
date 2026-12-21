@@ -2702,6 +2702,12 @@ namespace QuickPanel
                             LauncherApp.Current.Log("空闲回收：私有提交 " + (before / 1048576) + "MB → " + (after / 1048576) + "MB");
                     }
                     catch { }
+                    // 内存刚全部还给系统，接下来几百毫秒代码页面要从磁盘换回来，
+                    // 这正是钩子回调容易超时、被系统悄悄移除的时刻——稍等一下立刻补装一次
+                    Timer rk = new Timer();
+                    rk.Interval = 800;
+                    rk.Tick += delegate { rk.Stop(); rk.Dispose(); try { MouseGesture.Reinstall(); } catch { } };
+                    rk.Start();
                 };
             }
             trimTimer.Stop();
@@ -6571,6 +6577,7 @@ namespace QuickPanel
         bool hotkeyRegistered;
         SettingsForm settingsWin;
         bool settingsOpen;
+        Timer hookKeep;             // 鼠标钩子保活定时器
         RadialPanel gestPanel;      // 鼠标呼出时开的那个圆盘
         bool gestActive = false;    // 鼠标呼出的圆盘是否还等着松手
         public static bool ModalOpen = false;     // 话术弹窗等模态窗是否开着
@@ -6585,6 +6592,13 @@ namespace QuickPanel
             msgWindow = new HotkeyWindow(this);
             BuildTray();
             ApplyConfig(false);
+
+            // 鼠标钩子保活：每 10 秒看一眼，离上次安装超过 20 秒就重装一次。
+            // 低级钩子被系统"静默移除"时程序收不到任何通知，只能靠这个定期兜底，让右键手势最多失效十几秒就自愈。
+            hookKeep = new Timer();
+            hookKeep.Interval = 10000;
+            hookKeep.Tick += delegate { MouseGesture.KeepAlive(); };
+            hookKeep.Start();
 
             if (args != null && args.Length > 0)
             {
@@ -7194,6 +7208,7 @@ namespace QuickPanel
             Posted = false;
             if (mode == None) { Uninstall(); return; }
             if (hook != IntPtr.Zero) return;
+            installedAt = Environment.TickCount;
             try
             {
                 proc = new Native.LowLevelMouseProc(HookProc);
@@ -7213,6 +7228,35 @@ namespace QuickPanel
                 try { Native.UnhookWindowsHookEx(hook); } catch { }
                 hook = IntPtr.Zero;
             }
+        }
+
+        static int installedAt;   // 上次装钩子的时刻
+
+        // 【自愈】Windows 有个规则：低级钩子的回调若响应超时（约 300 毫秒，比如界面线程正在做内存回收、
+        // 代码页面被换出磁盘），系统会把钩子"静默移除"——程序完全不知情，右键手势从此永远失效，只能重启。
+        // 系统不提供"钩子还在不在"的查询，所以只能定期重装一次（开销微乎其微），并在空闲回收之后立刻补装。
+        public static void Reinstall()
+        {
+            if (Mode == None) return;
+            if (Armed) return;   // 手势正按着，别在半路动钩子
+            IntPtr old = hook;
+            hook = IntPtr.Zero;
+            if (old != IntPtr.Zero) { try { Native.UnhookWindowsHookEx(old); } catch { } }
+            try
+            {
+                if (proc == null) proc = new Native.LowLevelMouseProc(HookProc);
+                hook = Native.SetWindowsHookEx(Native.WH_MOUSE_LL, proc, Native.GetModuleHandle(null), 0);
+                installedAt = Environment.TickCount;
+            }
+            catch { hook = IntPtr.Zero; }
+        }
+
+        // 每 10 秒被叫一次：离上次安装超过 20 秒就重装，顺手兜住被系统悄悄卸掉的情况
+        public static void KeepAlive()
+        {
+            if (Mode == None) return;
+            if (unchecked(Environment.TickCount - installedAt) < 20000) return;
+            Reinstall();
         }
 
         // ===================== 钩子回调：所有逻辑都在这一个函数里 =====================
